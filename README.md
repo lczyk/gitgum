@@ -85,6 +85,8 @@ It accepts the ways a repo can be spelled and normalises them:
 - host shorthand -- `github.com/user/repo`, `www.github.com/user/repo` (scheme and `www.` filled in / stripped)
 - bare shorthand -- `user/repo`, resolved by probing github, gitlab and codeberg for the repo's existence. Zero matches errors; one is used directly; several prompt a picker.
 
+Launchpad (`git.launchpad.net`) is a known forge too, with its own path grammar: a project's default repo (`cloud-init`) names the remote after the project, a personal repo (`~user/project`, `~user/+git/repo`) after the user without the tilde, and `+oci` / `+source` namespaces (`cloud-images/+oci/ubuntu-base`) after the project or distro. Launchpad urls carry no routes gg acts on, it is not probed for bare shorthand, and since merge proposals are not git refs, `checkout-pr` refuses a launchpad remote.
+
 `--depth N` makes a shallow clone. A url on a host gitgum doesn't model (self-hosted forge, bitbucket, a local path) falls back to plain `git clone` with git's default `origin`. After cloning it prints a compact diffstat of the whole tree (every file as an addition), the same coloured summary `gg pull` shows.
 
 ### `gitgum add-remote REMOTE`
@@ -93,8 +95,8 @@ Add a remote to the current repo the way `gg clone` names one: after the forge u
 
 - full urls (kept verbatim, so an ssh remote isn't downgraded to https)
 - host shorthand -- `github.com/user/repo` (canonicalised to https)
-- forge-name shorthand -- `github/user/repo`, `gitlab/user/repo`, `codeberg/user/repo`, or the short aliases `gh/`, `gl/`, `cb/` (the leading token is a forge name, not a host)
-- bare shorthand -- `user/repo`, resolved by probing github, gitlab and codeberg (a picker on multiple hits)
+- forge-name shorthand -- `github/user/repo`, `gitlab/user/repo`, `codeberg/user/repo`, `launchpad/project`, or the short aliases `gh/`, `gl/`, `cb/`, `lp/` (the leading token is a forge name, not a host)
+- bare shorthand -- `user/repo`, resolved by probing github, gitlab and codeberg (a picker on multiple hits; launchpad is not probed)
 
 The remote is named after the user/org (`gg add-remote canonical/bonsai-rock` adds a remote called `canonical`). The add is transactional with the fetch: the remote is created, then fetched; if the fetch fails (bad url, unreachable repo) the remote is removed again, so nothing half-configured is left behind. Re-adding a remote that already points at the same url is a no-op; a name collision with a different url errors with a `git remote set-url` hint. Local-path remotes are not supported.
 
@@ -248,7 +250,7 @@ Print the shell completion script for the given shell, or with `--cd` the [wrapp
 
 Diagnose known inconsistencies in the repo's remote / worktree layout and branch naming. Diagnose-only: it prints findings and always exits 0, never changing anything. Each finding is `fixable` (a deterministic issue, with a suggested command printed underneath) or `warning` (something gg can't safely resolve for you). A clean repo prints `no issues found.` The checks:
 
-- `remote-naming` -- a remote on a known forge (github, gitlab, codeberg) should be named after its user/org, not `origin` (fixable rename).
+- `remote-naming` -- a remote on a known forge (github, gitlab, codeberg, launchpad) should be named after its user/org, not `origin` (fixable rename).
 - `upstream-consistency` -- local branches should all track a single remote (warning).
 - `dir-naming` / `worktree-parent` / `adjacent-worktree` -- worktree dirs should match `<repo>` / `<repo>-N`, sit next to the main worktree, and sibling dirs matching that pattern that aren't worktrees of this repo are flagged as likely stray clones.
 - `pr-branch-naming` -- a branch from the old `pr-N` scheme should be renamed to `pr/<remote>/<number>` (see [`checkout-pr`](#gitgum-checkout-pr)); fixable when the remote is unambiguous (a sole remote, or a sole forge remote), a warning otherwise.
