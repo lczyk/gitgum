@@ -1,6 +1,7 @@
 package git
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -9,6 +10,10 @@ import (
 // remote after the user/org, reconstruct a clone url, and (for clone) probe
 // whether a repo exists there. ForgeUnknown covers every host we don't model
 // (self-hosted gitlab, bitbucket, sourcehut, a local path, ...).
+//
+// Launchpad is modelled for naming and cloning only. Its merge proposals are
+// not advertised as git refs, so nothing PR-shaped works against it, and its
+// repo paths follow their own grammar (see splitProject and Owner).
 //
 // This is the single home for "which forge is this url?" categorisation --
 // parsing (ParseRepoRef), naming (checkRemoteNaming), and clone all route
@@ -20,18 +25,24 @@ const (
 	ForgeGitHub
 	ForgeGitLab
 	ForgeCodeberg
+	ForgeLaunchpad
 )
 
 // knownForges is the ordered set of forges gg models, host and all. Order is
-// the probe/preference order for bare shorthand (github first).
+// the probe/preference order for bare shorthand (github first). probe marks
+// the forges a bare "user/repo" is tried against: launchpad is left out because
+// that spelling means nothing there -- a personal repo is "~user/project" and a
+// project's default repo has no owner segment at all.
 var knownForges = []struct {
 	forge Forge
 	host  string
 	name  string
+	probe bool
 }{
-	{ForgeGitHub, "github.com", "github"},
-	{ForgeGitLab, "gitlab.com", "gitlab"},
-	{ForgeCodeberg, "codeberg.org", "codeberg"},
+	{ForgeGitHub, "github.com", "github", true},
+	{ForgeGitLab, "gitlab.com", "gitlab", true},
+	{ForgeCodeberg, "codeberg.org", "codeberg", true},
+	{ForgeLaunchpad, "git.launchpad.net", "launchpad", false},
 }
 
 // KnownForges returns the modelled forges in preference order.
@@ -39,6 +50,18 @@ func KnownForges() []Forge {
 	out := make([]Forge, len(knownForges))
 	for i, f := range knownForges {
 		out[i] = f.forge
+	}
+	return out
+}
+
+// ProbeForges returns the forges a bare "user/repo" shorthand is resolved
+// against, in preference order.
+func ProbeForges() []Forge {
+	var out []Forge
+	for _, f := range knownForges {
+		if f.probe {
+			out = append(out, f.forge)
+		}
 	}
 	return out
 }
@@ -54,7 +77,7 @@ func (f Forge) Host() string {
 }
 
 // String returns a short lowercase name ("github", "gitlab", "codeberg",
-// "unknown") -- used in user-facing messages and picker labels.
+// "launchpad", "unknown") -- used in user-facing messages and picker labels.
 func (f Forge) String() string {
 	for _, e := range knownForges {
 		if e.forge == f {
@@ -84,10 +107,12 @@ var forgeAliases = map[string]Forge{
 	"gh": ForgeGitHub,
 	"gl": ForgeGitLab,
 	"cb": ForgeCodeberg,
+	"lp": ForgeLaunchpad,
 }
 
 // ForgeFromName maps a forge name to a modelled forge: the canonical name
-// ("github", "gitlab", "codeberg") or a short alias ("gh", "gl", "cb").
+// ("github", "gitlab", "codeberg", "launchpad") or a short alias ("gh", "gl",
+// "cb", "lp").
 // Case-insensitive; an unrecognised (or empty) name yields ForgeUnknown. This
 // is what resolves the "github/user/repo" (or "gh/user/repo") shorthand, where
 // the leading token is a forge *name* rather than a host.
@@ -120,13 +145,24 @@ func looksLikeHost(s string) bool {
 // "user/repo". Anything else yields "" so the caller falls back to bare
 // "user/repo" shorthand -- this keeps "github/x" (a user literally named
 // "github") and deeper local paths from being misread as a forge prefix.
+//
+// Launchpad has no fixed depth, so any non-empty rest counts there. A user
+// literally named "launchpad" or "lp" loses the bare spelling as a result; they
+// can still be reached through a host url.
 func forgeNameHost(name, rest string) string {
 	f := ForgeFromName(name)
 	if f == ForgeUnknown {
 		return ""
 	}
 	tail := strings.TrimSuffix(strings.Trim(rest, "/"), ".git")
-	if p := strings.Split(tail, "/"); len(p) == 2 && p[0] != "" && p[1] != "" {
+	p := strings.Split(tail, "/")
+	if f == ForgeLaunchpad {
+		if tail != "" && !slices.Contains(p, "") {
+			return f.Host()
+		}
+		return ""
+	}
+	if len(p) == 2 && p[0] != "" && p[1] != "" {
 		return f.Host()
 	}
 	return ""
@@ -136,8 +172,12 @@ func forgeNameHost(name, rest string) string {
 // as written, and the project path. Host is "" for a bare "user/repo"
 // shorthand, non-empty (but possibly unmodelled) for anything with a host.
 //
-// Path is the whole project path. That is "user/repo" on every forge gg models
-// except gitlab, which nests projects under subgroups ("group/team/project").
+// Path is the whole project path. That is "user/repo" on github and codeberg.
+// Gitlab nests projects under subgroups ("group/team/project"). Launchpad has a
+// grammar of its own: a project's default repo is one segment ("cloud-init"),
+// personal repos sit under a tilde ("~user/project", "~user/+git/repo"), and
+// "+oci" / "+source" segments mark a namespace within a project or distro
+// ("cloud-images/+oci/ubuntu-base", "ubuntu/+source/pkg").
 // Owner and Repo are positions within Path rather than stored alongside it, so
 // they cannot drift from the path urls are built from.
 type RepoRef struct {
@@ -147,10 +187,13 @@ type RepoRef struct {
 }
 
 // Owner is the first path segment: the user, org, or top-level group. This is
-// what gg names a remote after.
+// what gg names a remote after. Launchpad spells a personal namespace "~user";
+// the tilde is dropped so the remote is named "user" like everywhere else. A
+// launchpad project's default repo has no owner segment, so the project itself
+// is the owner there, which is also how launchpad treats it.
 func (r RepoRef) Owner() string {
 	owner, _, _ := strings.Cut(r.Path, "/")
-	return owner
+	return strings.TrimPrefix(owner, "~")
 }
 
 // Repo is the last path segment: the project itself, which names the clone dir.
@@ -164,7 +207,19 @@ func (r RepoRef) Repo() string {
 // WithOwner returns the ref rehomed under a different owner, keeping only the
 // project name. Subgroups are deliberately dropped: a fork lands in its new
 // owner's namespace directly, not at the depth the upstream sat at.
+//
+// On launchpad a personal repo keeps the project path it belongs to, under a
+// "~owner" prefix: a fork of "cloud-init" is "~owner/cloud-init", and a fork of
+// "cloud-images/+oci/ubuntu-base" is "~owner/cloud-images/+oci/ubuntu-base".
 func (r RepoRef) WithOwner(owner string) RepoRef {
+	if r.Forge == ForgeLaunchpad {
+		rest := r.Path
+		if strings.HasPrefix(rest, "~") {
+			_, rest, _ = strings.Cut(rest, "/")
+		}
+		r.Path = "~" + owner + "/" + rest
+		return r
+	}
 	r.Path = owner + "/" + r.Repo()
 	return r
 }
@@ -220,6 +275,9 @@ type ForgeURL struct {
 //   - gitlab nests projects under subgroups to arbitrary depth and marks the
 //     boundary itself with "/-/", which is the only reliable way to tell a
 //     subgroup from a route there.
+//   - launchpad's web ui (cgit) puts the ref in the query string rather than
+//     the path, and its merge proposals are not refs, so gg models no routes
+//     there: the whole path is the project.
 //   - an unmodelled host has no routing scheme gg may assume, so the whole
 //     path is the project.
 func splitProject(f Forge, path string) (project, route string) {
@@ -229,7 +287,7 @@ func splitProject(f Forge, path string) (project, route string) {
 			return before, after
 		}
 		return path, ""
-	case ForgeUnknown:
+	case ForgeUnknown, ForgeLaunchpad:
 		return path, ""
 	default:
 		owner, rest, ok := strings.Cut(path, "/")
@@ -280,6 +338,14 @@ func classifyRoute(f Forge, route string) Route {
 		}
 	}
 	return out
+}
+
+// launchpadDefaultRepo reports whether segs is a launchpad project's default
+// repo: a single plain name. "~user" alone names a person, and "+x" is a
+// namespace marker, so neither is a repo.
+func launchpadDefaultRepo(f Forge, segs []string) bool {
+	return f == ForgeLaunchpad && len(segs) == 1 &&
+		!strings.HasPrefix(segs[0], "~") && !strings.HasPrefix(segs[0], "+")
 }
 
 func firstSegment(s string) string {
@@ -360,7 +426,7 @@ func ParseForgeURL(raw string) (ForgeURL, bool) {
 	project = strings.TrimSuffix(project, ".git")
 
 	segs := strings.Split(project, "/")
-	if len(segs) < 2 {
+	if len(segs) < 2 && !launchpadDefaultRepo(ref.Forge, segs) {
 		return ForgeURL{}, false
 	}
 	for _, seg := range segs {

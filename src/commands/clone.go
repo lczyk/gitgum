@@ -27,6 +27,8 @@ import (
 // full urls, host shorthand ("github.com/u/r", "www.github.com/u/r"), and bare
 // "user/repo" shorthand -- the latter is resolved by probing github, gitlab and
 // codeberg for existence, prompting with a picker when more than one matches.
+// Launchpad is cloned and named but never probed: bare "user/repo" is not a
+// spelling it has.
 //
 // Urls on an unmodelled host (self-hosted forge, bitbucket, a local path) fall
 // back to plain `git clone` with git's default origin.
@@ -94,8 +96,8 @@ func (c *CloneCommand) Execute(args []string) error {
 	default:
 		note := ""
 		if ok { // parsed, but a host we don't model
-			note = fmt.Sprintf("%s %q is not a known forge (github/gitlab/codeberg); cloning with git's defaults (origin).",
-				paint(ansiBoldYellow, "note:"), ref.Host)
+			note = fmt.Sprintf("%s %q is not a known forge (%s); cloning with git's defaults (origin).",
+				paint(ansiBoldYellow, "note:"), ref.Host, forgeNames(git.KnownForges(), "/", "/"))
 		}
 		plan = plainClonePlan(c.Args.URL, c.Args.Dir, c.Depth, note)
 	}
@@ -414,7 +416,7 @@ func resolveShorthand(sel ui.Selector, net network, ref git.RepoRef) (git.RepoRe
 	// probe every forge concurrently -- independent network reads, so the wait
 	// is max(probe) not sum(probe). preference order (github first) is preserved
 	// by collecting hits from the ordered forge list afterwards.
-	forges := git.KnownForges()
+	forges := git.ProbeForges()
 	exists := make([]bool, len(forges))
 	var wg sync.WaitGroup
 	wg.Add(len(forges))
@@ -438,7 +440,7 @@ func resolveShorthand(sel ui.Selector, net network, ref git.RepoRef) (git.RepoRe
 
 	switch len(hitURLs) {
 	case 0:
-		return ref, fmt.Errorf("%s not found on github, gitlab or codeberg", ref.Path)
+		return ref, fmt.Errorf("%s not found on %s", ref.Path, forgeNames(forges, ", ", " or "))
 	case 1:
 		ref.Forge = byURL[hitURLs[0]]
 	default:
@@ -451,6 +453,19 @@ func resolveShorthand(sel ui.Selector, net network, ref git.RepoRef) (git.RepoRe
 	}
 	ref.Host = ref.Forge.Host()
 	return ref, nil
+}
+
+// forgeNames lists forges by name for a message: sep between all but the last
+// pair, last between the final two ("a, b or c"; "a/b/c").
+func forgeNames(forges []git.Forge, sep, last string) string {
+	names := make([]string, len(forges))
+	for i, f := range forges {
+		names[i] = f.String()
+	}
+	if len(names) < 2 {
+		return strings.Join(names, "")
+	}
+	return strings.Join(names[:len(names)-1], sep) + last + names[len(names)-1]
 }
 
 // buildClonePlan builds the git clone invocation for a resolved forge ref. When

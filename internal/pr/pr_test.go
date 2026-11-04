@@ -20,6 +20,15 @@ func TestBranchNameAndFetchRef(t *testing.T) {
 	assert.Equal(t, Meta{Number: 12, Type: "head"}.FetchRef(git.ForgeGitLab), "refs/merge-requests/12/head")
 }
 
+func TestRefsAdvertised(t *testing.T) {
+	t.Parallel()
+	for _, f := range []git.Forge{git.ForgeGitHub, git.ForgeGitLab, git.ForgeCodeberg, git.ForgeUnknown} {
+		assert.NoError(t, RefsAdvertised(f))
+	}
+	// launchpad merge proposals are not refs, so nothing PR-shaped can work
+	assert.Error(t, RefsAdvertised(git.ForgeLaunchpad), "merge proposals")
+}
+
 func TestParseBranchName(t *testing.T) {
 	t.Parallel()
 	remote, number, ok := ParseBranchName("pr/upstream/72")

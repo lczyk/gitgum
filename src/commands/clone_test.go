@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/lczyk/assert"
@@ -79,6 +80,28 @@ func TestBuildClonePlan(t *testing.T) {
 			wantArgs:   []string{"clone", "-o", "lczyk", "--depth", "1", "--no-single-branch", "https://codeberg.org/lczyk/gitgum", "gitgum"},
 			wantRemote: "lczyk",
 			wantDir:    "gitgum",
+		},
+		{
+			// launchpad's default repo has no owner segment: the project owns it
+			name:       "launchpad project default repo",
+			raw:        "https://git.launchpad.net/cloud-init",
+			wantArgs:   []string{"clone", "-o", "cloud-init", "https://git.launchpad.net/cloud-init", "cloud-init"},
+			wantRemote: "cloud-init",
+			wantDir:    "cloud-init",
+		},
+		{
+			name:       "launchpad oci namespace names remote after the project",
+			raw:        "git.launchpad.net/cloud-images/+oci/ubuntu-base",
+			wantArgs:   []string{"clone", "-o", "cloud-images", "https://git.launchpad.net/cloud-images/+oci/ubuntu-base", "ubuntu-base"},
+			wantRemote: "cloud-images",
+			wantDir:    "ubuntu-base",
+		},
+		{
+			name:       "launchpad personal repo drops the tilde from the remote name",
+			raw:        "lp/~lczyk/cloud-init",
+			wantArgs:   []string{"clone", "-o", "lczyk", "https://git.launchpad.net/~lczyk/cloud-init", "cloud-init"},
+			wantRemote: "lczyk",
+			wantDir:    "cloud-init",
 		},
 		{
 			name:       "conforming explicit dir stays quiet",
@@ -482,5 +505,28 @@ func TestResolveShorthand(t *testing.T) {
 		c := &CloneCommand{remotes: stubNetwork{reachable: func(u string) bool { return false }}}
 		_, err := c.resolveShorthand(ref)
 		require.Error(t, err, "not found")
+		assert.ContainsString(t, err.Error(), "github, gitlab or codeberg")
 	})
+
+	t.Run("launchpad is never probed", func(t *testing.T) {
+		var probed []string
+		var mu sync.Mutex
+		c := &CloneCommand{remotes: stubNetwork{reachable: func(u string) bool {
+			mu.Lock()
+			defer mu.Unlock()
+			probed = append(probed, u)
+			return false
+		}}}
+		_, _ = c.resolveShorthand(ref)
+		for _, u := range probed {
+			assert.That(t, !strings.Contains(u, "launchpad"), "probed %q", u)
+		}
+	})
+}
+
+func TestForgeNames(t *testing.T) {
+	t.Parallel()
+	assert.Equal(t, forgeNames(git.KnownForges(), "/", "/"), "github/gitlab/codeberg/launchpad")
+	assert.Equal(t, forgeNames(git.ProbeForges(), ", ", " or "), "github, gitlab or codeberg")
+	assert.Equal(t, forgeNames([]git.Forge{git.ForgeGitHub}, ", ", " or "), "github")
 }

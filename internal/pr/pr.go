@@ -40,6 +40,16 @@ func refPrefix(f git.Forge) string {
 	return "refs/pull/"
 }
 
+// RefsAdvertised reports whether forge f publishes its pull requests as git
+// refs at all. Launchpad's merge proposals live only in its web api, so there
+// is nothing a fetch could reach; the error says so in the user's terms.
+func RefsAdvertised(f git.Forge) error {
+	if f == git.ForgeLaunchpad {
+		return fmt.Errorf("launchpad does not advertise merge proposals as git refs, so none can be fetched or checked out")
+	}
+	return nil
+}
+
 // ForgeOf reports which forge a remote points at, which is what selects the
 // ref shape. It is derived on demand rather than recorded against the branch:
 // the remote's url is the authority, and a stored copy would disagree with it

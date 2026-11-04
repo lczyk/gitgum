@@ -48,6 +48,23 @@ func TestCheckoutPRCommand_Execute_ChecksOutPR(t *testing.T) {
 	assert.Equal(t, meta.Type, "head")
 }
 
+// A launchpad remote is refused before any network call: its merge proposals
+// are not refs, so there is nothing to list.
+func TestCheckoutPRCommand_Execute_LaunchpadRemoteRefused(t *testing.T) {
+	t.Parallel()
+	dir := temp_repo.NewRepo(t)
+	temp_repo.RunGit(t, dir, "remote", "add", "cloud-init", "https://git.launchpad.net/cloud-init")
+
+	stub := &stubSelector{}
+	cmd := &CheckoutPRCommand{cmdIO: cmdIO{UI: stub, Repo: git.Repo{Dir: dir}}}
+	cmd.Args.PR = "cloud-init/1"
+
+	err := cmd.Execute(nil)
+	require.Error(t, err, "launchpad")
+	assert.ContainsString(t, err.Error(), "merge proposals")
+	assert.Equal(t, len(stub.selectCalls), 0)
+}
+
 // With more than one remote, the picker fires and its answer selects which
 // remote to fetch the PR from.
 func TestCheckoutPRCommand_Execute_MultipleRemotesPrompts(t *testing.T) {

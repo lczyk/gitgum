@@ -15,9 +15,10 @@ import (
 //
 // It accepts the same repo spellings as clone (see git.ParseRepoRef): full
 // urls, host shorthand ("github.com/u/r"), forge-name shorthand ("github/u/r"),
-// and bare "user/repo" resolved by probing github/gitlab/codeberg. A lone user
-// token ("lczyk") borrows the repo name and forge from the existing remotes --
-// the fork case. Local-path remotes are not supported.
+// and bare "user/repo" resolved by probing github/gitlab/codeberg (launchpad is
+// never probed, since it has no such spelling). A lone user token ("lczyk")
+// borrows the repo name and forge from the existing remotes -- the fork case.
+// Local-path remotes are not supported.
 //
 // The add is transactional with respect to the fetch: the remote is created,
 // then fetched; if the fetch fails the remote is removed again, so a bad url or

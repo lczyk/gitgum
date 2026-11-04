@@ -206,7 +206,11 @@ func (p *PullCommand) ensureUpstreamRef(remote, remoteBranch, upstream string) e
 //     descendant, so a move means discarding local work -- confirm first
 //     (default no), matching `gg checkout-pr`'s reset-to-PR-state behaviour.
 func (p *PullCommand) pullPR(branch string, m pr.Meta) error {
-	if err := p.repo().Fetch(m.Remote, m.FetchRef(pr.ForgeOf(p.repo(), m.Remote))); err != nil {
+	forge := pr.ForgeOf(p.repo(), m.Remote)
+	if err := pr.RefsAdvertised(forge); err != nil {
+		return fmt.Errorf("remote %q: %w", m.Remote, err)
+	}
+	if err := p.repo().Fetch(m.Remote, m.FetchRef(forge)); err != nil {
 		return err
 	}
 

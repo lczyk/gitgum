@@ -109,13 +109,17 @@ func (c *CheckoutPRCommand) Execute(args []string) error {
 }
 
 func (c *CheckoutPRCommand) getPRRefs(remote string) ([]pr.Ref, error) {
+	forge := pr.ForgeOf(c.repo(), remote)
+	if err := pr.RefsAdvertised(forge); err != nil {
+		return nil, fmt.Errorf("remote %q: %w", remote, err)
+	}
 	fmt.Fprintln(c.out(), "Fetching pull request references from remote:", remote)
 	stdout, err := c.repo().LsRemote(remote)
 	if err != nil {
 		return nil, fmt.Errorf("listing remote refs: %w", err)
 	}
 
-	return pr.ParseRefs(pr.ForgeOf(c.repo(), remote), stdout), nil
+	return pr.ParseRefs(forge, stdout), nil
 }
 
 // checkoutPR lands on the PR's branch. Ctrl-C is caught for the whole of it so

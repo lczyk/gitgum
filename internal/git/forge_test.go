@@ -22,6 +22,15 @@ func TestParseRepoRef(t *testing.T) {
 		{"https://gitlab.com/canonical/cbs-tools", ForgeGitLab, "gitlab.com", "canonical", "cbs-tools", true},
 		{"git@gitlab.com:canonical/cbs-tools.git", ForgeGitLab, "gitlab.com", "canonical", "cbs-tools", true},
 		{"https://codeberg.org/lczyk/gitgum", ForgeCodeberg, "codeberg.org", "lczyk", "gitgum", true},
+		// launchpad: a project's default repo is one segment and owns itself;
+		// personal repos drop the tilde; +oci / +source are namespace markers
+		{"https://git.launchpad.net/cloud-init", ForgeLaunchpad, "git.launchpad.net", "cloud-init", "cloud-init", true},
+		{"https://git.launchpad.net/~lczyk/cloud-init", ForgeLaunchpad, "git.launchpad.net", "lczyk", "cloud-init", true},
+		{"https://git.launchpad.net/~lczyk/+git/scratch", ForgeLaunchpad, "git.launchpad.net", "lczyk", "scratch", true},
+		{"https://git.launchpad.net/cloud-images/+oci/ubuntu-base", ForgeLaunchpad, "git.launchpad.net", "cloud-images", "ubuntu-base", true},
+		{"https://git.launchpad.net/ubuntu/+source/cloud-init", ForgeLaunchpad, "git.launchpad.net", "ubuntu", "cloud-init", true},
+		{"git+ssh://lczyk@git.launchpad.net/~lczyk/cloud-init", ForgeLaunchpad, "git.launchpad.net", "lczyk", "cloud-init", true},
+		{"git.launchpad.net/cloud-init.git", ForgeLaunchpad, "git.launchpad.net", "cloud-init", "cloud-init", true},
 		// host shorthand (no scheme) + www + case-fold
 		{"github.com/canonical/cbs-tools", ForgeGitHub, "github.com", "canonical", "cbs-tools", true},
 		{"www.github.com/canonical/cbs-tools", ForgeGitHub, "github.com", "canonical", "cbs-tools", true},
@@ -35,6 +44,10 @@ func TestParseRepoRef(t *testing.T) {
 		{"gh/rockcrafters/bonsai-rock", ForgeGitHub, "github.com", "rockcrafters", "bonsai-rock", true},
 		{"gl/canonical/cbs-tools", ForgeGitLab, "gitlab.com", "canonical", "cbs-tools", true},
 		{"cb/lczyk/gitgum", ForgeCodeberg, "codeberg.org", "lczyk", "gitgum", true},
+		// launchpad shorthand has no fixed depth
+		{"launchpad/cloud-init", ForgeLaunchpad, "git.launchpad.net", "cloud-init", "cloud-init", true},
+		{"lp/~lczyk/cloud-init", ForgeLaunchpad, "git.launchpad.net", "lczyk", "cloud-init", true},
+		{"lp/cloud-images/+oci/ubuntu-base", ForgeLaunchpad, "git.launchpad.net", "cloud-images", "ubuntu-base", true},
 		// forge name with only two segments stays bare shorthand (user "github")
 		{"github/gitgum", ForgeUnknown, "", "github", "gitgum", true},
 		// forge name with a deeper path is not a forge prefix -> rejected
@@ -49,6 +62,10 @@ func TestParseRepoRef(t *testing.T) {
 		{"git@bitbucket.org:foo/bar.git", ForgeUnknown, "bitbucket.org", "foo", "bar", true},
 		// rejects
 		{"https://github.com/onlyuser", ForgeUnknown, "", "", "", false},
+		// a lone launchpad person or namespace marker is not a repo
+		{"https://git.launchpad.net/~lczyk", ForgeUnknown, "", "", "", false},
+		{"https://git.launchpad.net/+git", ForgeUnknown, "", "", "", false},
+		{"lp/", ForgeUnknown, "", "", "", false},
 		{"/local/path/to/repo", ForgeUnknown, "", "", "", false},
 		// local paths whose leading segment has a dot must not masquerade as a host
 		{"../some/local/repo", ForgeUnknown, "", "", "", false},
@@ -94,6 +111,9 @@ func TestParseForgeURLRoute(t *testing.T) {
 		{"https://gitlab.com/group/project/-/tree/feat/x", "group/project", RouteTree, 0, "feat/x"},
 		// an unmodelled host has no routing scheme gg may assume
 		{"https://git.example.com/a/b/c", "a/b/c", RouteNone, 0, ""},
+		// launchpad models no routes: the whole path is the project
+		{"https://git.launchpad.net/cloud-images/+oci/ubuntu-base", "cloud-images/+oci/ubuntu-base", RouteNone, 0, ""},
+		{"https://git.launchpad.net/~lczyk/ubuntu/+source/cloud-init", "~lczyk/ubuntu/+source/cloud-init", RouteNone, 0, ""},
 	}
 	for _, c := range cases {
 		got, ok := ParseForgeURL(c.raw)
@@ -122,15 +142,42 @@ func TestRepoRefWithOwner(t *testing.T) {
 			t.Errorf("RepoRef{Path: %q}.WithOwner(\"lczyk\") = %q, want %q", path, got, want)
 		}
 	}
+
+	// on launchpad a personal repo keeps the project path under a ~owner prefix
+	lp := map[string]string{
+		"cloud-init":                    "~lczyk/cloud-init",
+		"~someone/cloud-init":           "~lczyk/cloud-init",
+		"cloud-images/+oci/ubuntu-base": "~lczyk/cloud-images/+oci/ubuntu-base",
+		"~someone/ubuntu/+source/pkg":   "~lczyk/ubuntu/+source/pkg",
+	}
+	for path, want := range lp {
+		got := (RepoRef{Forge: ForgeLaunchpad, Path: path}).WithOwner("lczyk")
+		if got.Path != want || got.Owner() != "lczyk" {
+			t.Errorf("launchpad RepoRef{Path: %q}.WithOwner(\"lczyk\") = %q (owner %q), want %q", path, got.Path, got.Owner(), want)
+		}
+	}
+}
+
+func TestProbeForgesSkipsLaunchpad(t *testing.T) {
+	t.Parallel()
+	for _, f := range ProbeForges() {
+		if f == ForgeLaunchpad {
+			t.Errorf("ProbeForges() includes launchpad; bare user/repo is not a launchpad spelling")
+		}
+	}
+	if len(ProbeForges()) != len(KnownForges())-1 {
+		t.Errorf("ProbeForges() = %v, want every known forge but launchpad (%v)", ProbeForges(), KnownForges())
+	}
 }
 
 func TestRepoRefURLOn(t *testing.T) {
 	t.Parallel()
 	ref := RepoRef{Path: "canonical/cbs-tools"}
 	cases := map[Forge]string{
-		ForgeGitHub:   "https://github.com/canonical/cbs-tools",
-		ForgeGitLab:   "https://gitlab.com/canonical/cbs-tools",
-		ForgeCodeberg: "https://codeberg.org/canonical/cbs-tools",
+		ForgeGitHub:    "https://github.com/canonical/cbs-tools",
+		ForgeGitLab:    "https://gitlab.com/canonical/cbs-tools",
+		ForgeCodeberg:  "https://codeberg.org/canonical/cbs-tools",
+		ForgeLaunchpad: "https://git.launchpad.net/canonical/cbs-tools",
 	}
 	for f, want := range cases {
 		if got := ref.URLOn(f); got != want {
@@ -149,6 +196,8 @@ func TestForgeFromName(t *testing.T) {
 		"gh":         ForgeGitHub,
 		"GL":         ForgeGitLab,
 		"cb":         ForgeCodeberg,
+		"launchpad":  ForgeLaunchpad,
+		"lp":         ForgeLaunchpad,
 		"github.com": ForgeUnknown, // a host is not a name
 		"bitbucket":  ForgeUnknown,
 		"":           ForgeUnknown,
