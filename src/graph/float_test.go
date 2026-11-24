@@ -8,21 +8,8 @@ import (
 )
 
 // Node.Float sinks the flagged node + its descendants to the bottom of the
-// oldest-first output, so it lands as low as the DAG allows.
-
-func TestFloat_TipSinksToBottom(t *testing.T) {
-	t.Parallel()
-	// base forks into x (older tip, floated) and y (newer tip). Without
-	// floating the newer tip y would be the bottom row; Float pins x there.
-	nodes := []graph.Node{
-		{ID: "base", Label: "base", Parents: nil, Epoch: 1},
-		{ID: "x", Label: "x floated", Parents: []string{"base"}, Epoch: 5, Float: true},
-		{ID: "y", Label: "y other", Parents: []string{"base"}, Epoch: 10},
-	}
-	lines := graph.Render(graph.Layout(nodes, graph.Opt{}), graph.Style{})
-	assert.Equal(t, indexOf(lines, "x floated"), len(lines)-1) // tip -> exact bottom
-	assert.That(t, indexOf(lines, "y other") < indexOf(lines, "x floated"), "newer tip floats above the flagged node")
-}
+// oldest-first output, so it lands as low as the DAG allows. The plain case --
+// one floated tip under a newer one -- is ExampleNode_float.
 
 func TestFloat_MidGraphAsLowAsPossible(t *testing.T) {
 	t.Parallel()

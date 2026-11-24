@@ -1,6 +1,7 @@
 package graph_test
 
 import (
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -14,48 +15,57 @@ import (
 // self-parents, missing parents, duplicate IDs) and on contract
 // properties (determinism, concurrency).
 
-// TestEdge_CyclicGraph: A->B->A cycle. Engine should not loop forever.
-// Output is unspecified, but Layout must terminate and Render must
-// produce as many commit rows as input nodes.
+// TestEdge_CyclicGraph: A->B->A cycle. No node is a tip, so the topo walk
+// never starts; Layout must still terminate and give each node its one row.
+// The order between them is arbitrary but fixed.
 func TestEdge_CyclicGraph(t *testing.T) {
 	t.Parallel()
 	nodes := []graph.Node{
 		{ID: "a", Label: "a", Parents: []string{"b"}, Epoch: 1},
 		{ID: "b", Label: "b", Parents: []string{"a"}, Epoch: 2},
 	}
-	lr := graph.Layout(nodes, graph.Opt{})
-	commitRows := 0
-	for _, r := range lr.Rows {
-		if r.Node != nil {
-			commitRows++
-		}
-	}
-	assert.Equal(t, commitRows, 2)
+	assertGraph(t, nodes, `* b
+* a`)
 }
 
-// TestEdge_SelfParent: a node listing itself as parent. Engine must not
-// loop / panic.
+// TestEdge_SelfParent: a node listing itself as parent must not loop, and
+// must not grow a second row or a column beside itself.
 func TestEdge_SelfParent(t *testing.T) {
 	t.Parallel()
 	nodes := []graph.Node{
 		{ID: "a", Label: "a", Parents: []string{"a"}, Epoch: 1},
 	}
-	lr := graph.Layout(nodes, graph.Opt{})
-	assert.That(t, len(lr.Rows) >= 1, "at least one row")
+	assertGraph(t, nodes, `* a`)
+	assert.Equal(t, graph.Layout(nodes, graph.Opt{}).Columns, 1)
 }
 
-// TestEdge_MissingParent: child references a parent ID not in the input.
-// Engine should silently skip the dangling edge and render the child as
-// if it were a root.
+// TestEdge_DuplicateParent: the same parent listed twice is one edge, not an
+// edge plus a merge diagonal from the node back into its own lane.
+func TestEdge_DuplicateParent(t *testing.T) {
+	t.Parallel()
+	nodes := []graph.Node{
+		{ID: "p", Label: "p", Epoch: 1},
+		{ID: "m", Label: "m", Parents: []string{"p", "p"}, Epoch: 2},
+	}
+	assertGraph(t, nodes, `* p
+* m`)
+}
+
+// TestEdge_MissingParent: a parent id absent from the input -- history cut
+// off by a window -- is not dropped. Its lane stays open to the end of the
+// output, as an edge running on out of view, and holds its column: an older,
+// unrelated node has to sit beside it rather than under the cut node, where
+// it would read as that node's parent.
 func TestEdge_MissingParent(t *testing.T) {
 	t.Parallel()
 	nodes := []graph.Node{
-		{ID: "child", Label: "child", Parents: []string{"phantom"}, Epoch: 1},
+		{ID: "tip", Label: "tip", Parents: []string{"cut"}, Epoch: 3},
+		{ID: "cut", Label: "cut", Parents: []string{"phantom"}, Epoch: 2},
+		{ID: "old", Label: "old", Epoch: 1},
 	}
-	lr := graph.Layout(nodes, graph.Opt{})
-	lines := graph.Render(lr, graph.Style{})
-	assert.Equal(t, len(lines), 1)
-	assert.ContainsString(t, lines[0], "child", "child line present")
+	assertGraph(t, nodes, `| * old
+* cut
+* tip`)
 }
 
 // TestEdge_DuplicateID: two nodes share an ID. Engine panics with a
@@ -71,27 +81,56 @@ func TestEdge_DuplicateID(t *testing.T) {
 	})
 }
 
-// TestEdge_Determinism: Layout(nodes) twice must produce byte-identical
-// rendered output. Catches non-determinism creeping in via map iteration.
-func TestEdge_Determinism(t *testing.T) {
+// TestEdge_InputOrderIrrelevant: the layout is a function of the graph, not of
+// the order the caller lists it in. The three tips tie on Epoch and on Label,
+// so only the last tiebreak, ID, separates them -- and it has to come out the
+// same for every permutation of the input.
+func TestEdge_InputOrderIrrelevant(t *testing.T) {
 	t.Parallel()
 	nodes := []graph.Node{
-		{ID: "base", Label: "base", Epoch: 1},
-		{ID: "a1", Label: "a1", Epoch: 2, Parents: []string{"base"}},
-		{ID: "b1", Label: "b1", Epoch: 3, Parents: []string{"base"}},
-		{ID: "merge", Label: "merge", Epoch: 4, Parents: []string{"a1", "b1"}},
+		{ID: "r", Label: "root"},
+		{ID: "a", Label: "tip", Parents: []string{"r"}},
+		{ID: "b", Label: "tip", Parents: []string{"r"}},
+		{ID: "c", Label: "tip", Parents: []string{"r"}},
 	}
-	first := strings.Join(graph.Render(graph.Layout(nodes, graph.Opt{}), graph.Style{}), "\n")
-	for i := range 50 {
-		out := strings.Join(graph.Render(graph.Layout(nodes, graph.Opt{}), graph.Style{}), "\n")
-		// Hard fail: once it drifts, the remaining 49 iterations say nothing new.
-		require.EqualLineByLine(t, out, first, "nondeterministic output on iteration", i)
+	const wantOrder = "r c b a"
+	const wantRender = `* root
+v\
+| \
+| v\
+| | * tip
+| * tip
+* tip`
+
+	perms := 0
+	var permute func(k int)
+	permute = func(k int) {
+		if k == len(nodes) {
+			perms++
+			in := slices.Clone(nodes)
+			lr := graph.Layout(in, graph.Opt{})
+			var order []string
+			for _, row := range lr.Rows {
+				if row.Node != nil {
+					order = append(order, row.Node.ID)
+				}
+			}
+			require.Equal(t, strings.Join(order, " "), wantOrder, "input order", in)
+			require.EqualLineByLine(t, strings.Join(graph.Render(lr, graph.Style{}), "\n"), wantRender)
+			return
+		}
+		for i := k; i < len(nodes); i++ {
+			nodes[k], nodes[i] = nodes[i], nodes[k]
+			permute(k + 1)
+			nodes[k], nodes[i] = nodes[i], nodes[k]
+		}
 	}
+	permute(0)
+	assert.Equal(t, perms, 24)
 }
 
 // TestEdge_NoEpoch: Layout works without per-node sort keys. With every
-// Epoch at zero the engine tiebreaks by ID, producing deterministic
-// output without falling over.
+// Epoch at zero the order falls to the Label tiebreak.
 func TestEdge_NoEpoch(t *testing.T) {
 	t.Parallel()
 	nodes := []graph.Node{
@@ -100,13 +139,12 @@ func TestEdge_NoEpoch(t *testing.T) {
 		{ID: "b", Label: "b", Parents: []string{"base"}},
 		{ID: "merge", Label: "merge", Parents: []string{"a", "b"}},
 	}
-	first := strings.Join(graph.Render(graph.Layout(nodes, graph.Opt{}), graph.Style{}), "\n")
-	assert.ContainsString(t, first, "base", "base in output")
-	assert.ContainsString(t, first, "merge", "merge in output")
-	for i := range 20 {
-		out := strings.Join(graph.Render(graph.Layout(nodes, graph.Opt{}), graph.Style{}), "\n")
-		require.EqualLineByLine(t, out, first, "nondeterministic output without Epoch on iteration", i)
-	}
+	assertGraph(t, nodes, `* base
+v\
+* | a
+| * b
+v/
+* merge`)
 }
 
 // TestEdge_ConcurrentLayout: Layout has no shared state across calls and

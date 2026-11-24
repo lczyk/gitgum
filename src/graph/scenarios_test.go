@@ -33,13 +33,15 @@ func assertGraphOpt(t *testing.T, nodes []graph.Node, opt graph.Opt, expected st
 	assert.EqualLineByLine(t, renderOpt(nodes, opt), stripTrailingSpaces(strings.TrimRight(expected, "\n")))
 }
 
+// renderOpt returns the rendered lines exactly as Render produced them, so a
+// golden also pins that no line carries trailing padding.
 func renderOpt(nodes []graph.Node, opt graph.Opt) string {
 	lines := graph.Render(graph.Layout(nodes, opt), graph.Style{})
-	return stripTrailingSpaces(strings.Join(lines, "\n"))
+	return strings.Join(lines, "\n")
 }
 
-// stripTrailingSpaces removes per-line trailing whitespace so layout-focused
-// scenario goldens can be written without padding.
+// stripTrailingSpaces cleans a golden, where an editor or a raw-string indent
+// may have left whitespace at the end of a line.
 func stripTrailingSpaces(s string) string {
 	lines := strings.Split(s, "\n")
 	for i, l := range lines {
@@ -243,34 +245,6 @@ func TestScenario_MultiRoot(t *testing.T) {
 	}
 	expected := `* r1
 * r2`
-	assertGraph(t, nodes, expected)
-}
-
-func TestScenario_Tags(t *testing.T) {
-	t.Parallel()
-	nodes := []graph.Node{
-		{ID: "c1", Label: "c1 (tag: v0.1)", Epoch: iso(1)},
-		{ID: "c2", Label: "c2 (tag: v0.2)", Epoch: iso(2), Parents: []string{"c1"}},
-		{ID: "c3", Label: "c3", Epoch: iso(3), Parents: []string{"c2"}},
-	}
-	expected := `* c1 (tag: v0.1)
-* c2 (tag: v0.2)
-* c3`
-	assertGraph(t, nodes, expected)
-}
-
-func TestScenario_FastForward(t *testing.T) {
-	t.Parallel()
-	// Plain linear chain -- fast-forward looks identical to linear from the
-	// graph engine's perspective (no merge commit).
-	nodes := []graph.Node{
-		{ID: "a", Label: "a", Epoch: iso(1)},
-		{ID: "b", Label: "b", Epoch: iso(2), Parents: []string{"a"}},
-		{ID: "c", Label: "c", Epoch: iso(3), Parents: []string{"b"}},
-	}
-	expected := `* a
-* b
-* c`
 	assertGraph(t, nodes, expected)
 }
 
@@ -602,15 +576,9 @@ func TestScenario_SharedParentDualMerge(t *testing.T) {
 	// first-parent is a short feature chain (f1->f2); the second-parent is
 	// the long main chain (m1->...->m7). A chain connects inner to outer merge.
 	//
-	// Expected: feature chain (f1, f2) appears above the main chain
-	// (m1...m7) in oldest-first output, matching git --graph. The native
-	// renderer was placing the main chain first due to how the shared
-	// parent's dual role affected the topo walk.
-	//
-	// TODO: fix topo sort to handle shared-parent dual-merge ordering.
-	// The walk places outer's first-parent (m7) chain after inner's
-	// first-parent (f2) chain, but at higher rows (closer to outer),
-	// which pushes f1/f2 below m1...m7 in oldest-first display.
+	// The feature chain (f1, f2) sits above the main chain (m1...m7), as in
+	// git --graph: the topo walk must not let m7's dual role strand the main
+	// chain behind inner's own first-parent chain.
 	nodes := []graph.Node{
 		{ID: "root", Label: "root", Epoch: iso(1)},
 		{ID: "A", Label: "A", Epoch: iso(2), Parents: []string{"root"}},
@@ -633,26 +601,26 @@ func TestScenario_SharedParentDualMerge(t *testing.T) {
 		{ID: "outer", Label: "outer", Epoch: iso(15), Parents: []string{"m7", "c2"}},
 		{ID: "tip", Label: "tip", Epoch: iso(16), Parents: []string{"outer"}},
 	}
-	// feature chain (f1, f2) should appear before the main chain (m1...m7)
-	// because the inner merge's walk places non-first parent (m7 chain)
-	// at higher rows. Git --graph produces this order too.
-	lr := graph.Layout(nodes, graph.Opt{})
-	lines := graph.Render(lr, graph.Style{})
-
-	// Find commit positions.
-	positions := map[string]int{}
-	idx := 0
-	for _, row := range lr.Rows {
-		if row.Node != nil {
-			positions[row.Node.ID] = idx
-			idx++
-		}
-	}
-
-	// Assert feature chain above main chain.
-	assert.That(t, positions["f1"] < positions["m1"],
-		"feature chain should appear above main chain in oldest-first output; f1 at",
-		positions["f1"], "m1 at", positions["m1"], "\n"+stripTrailingSpaces(strings.Join(lines, "\n")))
+	expected := `* root
+* A
+v\
+| * f1
+| * f2
+* | m1
+* | m2
+* | m3
+* | m4
+* | m5
+* | m6
+* | m7
+v\|
+| * inner
+| * c1
+| * c2
+v/
+* outer
+* tip`
+	assertGraph(t, nodes, expected)
 }
 
 func TestScenario_CatchUpReusesIdleCol(t *testing.T) {
@@ -741,10 +709,21 @@ func TestScenario_CrissCross(t *testing.T) {
 		{ID: "M1", Label: "M1", Epoch: iso(4), Parents: []string{"B", "C"}},
 		{ID: "M2", Label: "M2", Epoch: iso(5), Parents: []string{"C", "B"}},
 	}
-	// Just assert no panic and a non-empty render -- exact glyph layout
-	// here is less important than the crash regression.
-	lr := graph.Layout(nodes, graph.Opt{})
-	assert.That(t, len(graph.Render(lr, graph.Style{})) > 0, "expected non-empty render")
+	// M2 holds the main lane and opens one for B. M1 sits in a third column:
+	// its first parent B folds into B's lane, its second routes left across
+	// that lane to join C's.
+	expected := `* A
+v\
+| * B
+| v\
+* | | C
+v\| |
+| \ |
+| |\|
+| | * M1
+v/
+* M2`
+	assertGraph(t, nodes, expected)
 }
 
 func TestScenario_BackAndForthCatchUps(t *testing.T) {
@@ -752,8 +731,9 @@ func TestScenario_BackAndForthCatchUps(t *testing.T) {
 	// Repeated catch-ups between main and feat: every other commit on
 	// either lane merges across. Pre-fix the engine allocated a fresh
 	// routing col per catch-up, so the stagger blocks accumulated
-	// quadratically; routing cols are now reused across non-overlapping
-	// crossings. Asserts the rendering stays within a bounded col width.
+	// quadratically. Each catch-up now joins the lane the other side already
+	// holds, so the whole exchange stays in two columns with one connector row
+	// per merge.
 	nodes := []graph.Node{
 		{ID: "A", Label: "A", Epoch: iso(1)},
 		{ID: "B", Label: "B", Epoch: iso(2), Parents: []string{"A"}},
@@ -764,9 +744,110 @@ func TestScenario_BackAndForthCatchUps(t *testing.T) {
 		{ID: "f3", Label: "f3", Epoch: iso(7), Parents: []string{"f2", "D"}},
 		{ID: "E", Label: "E", Epoch: iso(8), Parents: []string{"D", "f3"}},
 	}
-	lr := graph.Layout(nodes, graph.Opt{})
-	assert.That(t, lr.Columns <= 3, "expected at most 3 cols (main, feat, single routing); got",
-		lr.Columns, "\n"+strings.Join(graph.Render(lr, graph.Style{}), "\n"))
+	expected := `* A
+v\
+* | B
+| * f1
+|/v
+* | C
+v\|
+| * f2
+|/v
+* | D
+v\|
+| * f3
+v/
+* E`
+	assertGraph(t, nodes, expected)
+}
+
+func TestScenario_MergeRoutesRightAcrossColumn(t *testing.T) {
+	t.Parallel()
+	// z opens lanes for a and b. By the time m merges b, a's lane has ended,
+	// so m's edge runs right from column 0 across the freed column to join
+	// b's lane in column 2 -- the long rightward mirror of CrissCross's
+	// leftward route.
+	nodes := []graph.Node{
+		{ID: "ra", Label: "ra", Epoch: iso(1)},
+		{ID: "rb", Label: "rb", Epoch: iso(2)},
+		{ID: "rm", Label: "rm", Epoch: iso(3)},
+		{ID: "a", Label: "a", Epoch: iso(4), Parents: []string{"ra"}},
+		{ID: "b", Label: "b", Epoch: iso(5), Parents: []string{"rb"}},
+		{ID: "m", Label: "m", Epoch: iso(6), Parents: []string{"rm", "b"}},
+		{ID: "z", Label: "z", Epoch: iso(7), Parents: []string{"m", "a", "b"}},
+	}
+	expected := `* rm
+|   * rb
+|   * b
+|  /v
+| / |
+|/  |
+*   | m
+| * | ra
+| * | a
+| v/
+| /
+v/
+* z`
+	assertGraph(t, nodes, expected)
+}
+
+func TestScenario_MergeNeverFansOutLeft(t *testing.T) {
+	t.Parallel()
+	// When m merges q, m sits in the last column and the only free one is
+	// column 0, left of it, where s ended. A fan-out sweeps right, so q's
+	// lane has to open a new column on the right rather than take that one.
+	nodes := []graph.Node{
+		{ID: "p", Label: "p", Epoch: iso(1)},
+		{ID: "q", Label: "q", Epoch: iso(2)},
+		{ID: "m", Label: "m", Epoch: iso(4), Parents: []string{"p", "q"}},
+		{ID: "s", Label: "s", Epoch: iso(5)},
+		{ID: "t2", Label: "t2", Epoch: iso(8), Parents: []string{"m", "s"}},
+		{ID: "t1", Label: "t1", Epoch: iso(9), Parents: []string{"s"}},
+	}
+	expected := `  * p
+  | * q
+  v/
+  * m
+* | s
+v\|
+| * t2
+* t1`
+	assertGraph(t, nodes, expected)
+}
+
+func TestScenario_FreedColumnsReusedNearestFirst(t *testing.T) {
+	t.Parallel()
+	// The octopus leaves columns 1 and 2 free once its arms converge on p.
+	// p's own merge then opens its side lane in column 1, next to itself, not
+	// in the further free one.
+	nodes := []graph.Node{
+		{ID: "r", Label: "r", Epoch: iso(1)},
+		{ID: "q", Label: "q", Epoch: iso(2), Parents: []string{"r"}},
+		{ID: "s", Label: "s", Epoch: iso(3), Parents: []string{"r"}},
+		{ID: "p", Label: "p", Epoch: iso(4), Parents: []string{"q", "s"}},
+		{ID: "a", Label: "a", Epoch: iso(5), Parents: []string{"p"}},
+		{ID: "b", Label: "b", Epoch: iso(6), Parents: []string{"p"}},
+		{ID: "c", Label: "c", Epoch: iso(7), Parents: []string{"p"}},
+		{ID: "o", Label: "o", Epoch: iso(8), Parents: []string{"a", "b", "c"}},
+	}
+	expected := `* r
+v\
+* | q
+| * s
+v/
+* p
+v\
+| \
+| v\
+* | | a
+| | * c
+| * | b
+| v/
+| /
+v/
+* o`
+	assertGraph(t, nodes, expected)
 }
 
 func TestScenario_OctopusDedupTerms(t *testing.T) {
