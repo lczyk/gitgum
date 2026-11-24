@@ -216,15 +216,12 @@ func (w *walkState) hits(id string) []int {
 	return out
 }
 
-// allocNear returns a free column at or after `pref` (preferring pref to keep
-// fan-out diagonals short), else the leftmost free column, else a new one.
+// allocNear returns the first free column at or after `pref` (nearest first,
+// to keep fan-out diagonals short), else a new one on the right. It never
+// hands back a column left of pref: a merge passes its own column + 1, and
+// fanOut only knows how to sweep rightward.
 func (w *walkState) allocNear(pref int) int {
 	for c := pref; c < len(w.lanes); c++ {
-		if w.lanes[c] == nil {
-			return c
-		}
-	}
-	for c := 0; c < len(w.lanes); c++ {
 		if w.lanes[c] == nil {
 			return c
 		}
@@ -329,16 +326,15 @@ func (w *walkState) fanOut(myCol int, newCols []int) {
 	}
 }
 
-// emit appends a row (padding to the running width). gaps may be nil. Connector
-// rows (no node) that carry neither a diagonal nor a split marker -- in either
-// the column glyphs or the gaps -- are pure pipes between two node rows,
-// redundant, so they're dropped.
+// emit appends a row and tracks the running width. gaps may be nil. Connector
+// rows (no node) that carry no diagonal -- in either the column glyphs or the
+// gaps -- are pure pipes between two node rows, redundant, so they're dropped.
+// A split marker never needs checking for: diag only draws one on a row whose
+// gap already holds the diagonal it marks.
 func (w *walkState) emit(row []Glyph, gaps []Glyph, node *Node) {
 	if node == nil {
-		drawn := func(g Glyph) bool {
-			return g == GlyphSlash || g == GlyphBackslash || isSplitMark(g)
-		}
-		if !slices.ContainsFunc(row, drawn) && !slices.ContainsFunc(gaps, drawn) {
+		diagonal := func(g Glyph) bool { return g == GlyphSlash || g == GlyphBackslash }
+		if !slices.ContainsFunc(row, diagonal) && !slices.ContainsFunc(gaps, diagonal) {
 			return
 		}
 	}

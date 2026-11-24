@@ -48,10 +48,9 @@ func newLayoutState(nodes []Node) *layoutState {
 		st.nodes = append(st.nodes, ns)
 	}
 
-	// Build child→parent reverse edges. Iterate st.nodes (deterministic
-	// order) instead of st.idx (random map iteration) so children land in
-	// a stable sequence; avoids needing the post-sort entirely for cases
-	// where Date/ID ordering already aligns.
+	// Build the parent->child reverse edges. Iterate st.nodes rather than
+	// st.idx: map order would hand the sort below a different sequence on
+	// every call.
 	for _, ns := range st.nodes {
 		for _, pid := range ns.Parents {
 			if p, ok := st.idx[pid]; ok {
@@ -59,9 +58,9 @@ func newLayoutState(nodes []Node) *layoutState {
 			}
 		}
 	}
-	// Sort children deterministically: primary-edge children first (lane
-	// continuity), then by date, then by ID. Map iteration above randomizes
-	// append order; without this every phase that iterates children is unstable.
+	// Sort children: primary-edge children first (lane continuity), then by
+	// date, then by ID. Append order above follows the caller's node order,
+	// and the layout must not depend on that.
 	// Children lists are tiny (almost always 2-4 entries); a manual stable
 	// insertion sort avoids sort.Stable's per-call auxiliary allocations
 	// which dominated the alloc count on histories with many sortable

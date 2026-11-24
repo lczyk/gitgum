@@ -16,19 +16,21 @@ package graph
 // Parents[0] is the primary edge: layout keeps its lane continuous through
 // the node, so chains linked by primary edges render as one column.
 //
-// Label is appended verbatim after the graph glyphs and a single space.
+// A non-empty Label is appended verbatim after the graph glyphs and a single
+// space.
 // Callers wanting per-segment coloring (hash, refs, subject) should embed
 // ANSI escapes directly in Label -- the graph package does not parse it.
 //
 // IDs must be unique within a single Layout call -- duplicates panic.
-// Cycles, self-parent edges, and parents that don't appear in the input
-// are accepted but the resulting layout is unspecified (see edge tests
-// for pinned behavior).
+// A parent that doesn't appear in the input keeps its lane open to the end
+// of the output: the edge runs on out of view, and the column is not reused.
+// Cycles and self-parent edges are accepted but the resulting layout is
+// unspecified (see edge tests for pinned behavior).
 type Node struct {
 	ID      string
 	Label   string
 	Parents []string // parent IDs (empty for roots)
-	Epoch   int64    // sort key (commonly unix epoch seconds; any monotonic int works). Optional -- when all Epochs are equal (incl. zero), nodes tiebreak by ID for deterministic layout.
+	Epoch   int64    // sort key (commonly unix epoch seconds; any monotonic int works). Optional -- nodes with equal Epochs (incl. all zero) tiebreak by Label, then ID, so the layout never depends on input order.
 	// Float sinks this node toward the bottom of the output: the node and its
 	// descendant-closure sort ahead of everything else, so it lands as low as
 	// the DAG allows -- exactly the bottom row when it's a tip. Any number of
@@ -93,9 +95,6 @@ func mirror(g Glyph) Glyph {
 	}
 	return g
 }
-
-// isSplitMark reports whether g is one of the two split-point arrowheads.
-func isSplitMark(g Glyph) bool { return g == GlyphV || g == GlyphCaret }
 
 // Style controls the ANSI styling applied to graph glyphs. LinePrefix /
 // LineSuffix wrap the line glyphs (`|`, `/`, `\`). StarPrefix / StarSuffix

@@ -2,8 +2,9 @@ package graph
 
 import "unsafe"
 
-// Render produces output lines: graph glyphs, then a space, then the row's
-// node Label (in the style of `git log --graph --oneline` output).
+// Render produces output lines: graph glyphs and, on a node row with a Label,
+// a space and that Label (in the style of `git log --graph --oneline` output).
+// No line ends in padding.
 // Style controls graph-glyph ANSI wrapping; pass the zero Style for plain
 // ASCII. Labels are appended verbatim -- callers wanting per-segment
 // coloring should embed ANSI escapes in Node.Label before calling Layout.
@@ -54,69 +55,35 @@ func Render(lr LayoutResult, st Style) []string {
 }
 
 func renderRowInto(buf []byte, slotsBuf *[]Glyph, row Row, numCols int, st Style) []byte {
-	// Build slot grid by packing left-to-right. Diagonals (`/`, `\`) slide
-	// into the previous col's trailing-space slot, and the next col's
-	// primary slides up too -- the compressed `|\|` cross-routing pattern
-	// (as in git's graph.c). Without packing, multi-col layouts get extra
-	// whitespace.
+	// The row-walker emits a clean fixed grid, two slots per column: the
+	// column's own glyph, then the half-slot to its right. That one is normally
+	// a space, but the walker can place a crossing diagonal there (Gap) so it
+	// weaves between two intact pipes.
 	slots := (*slotsBuf)[:0]
 	for c := range numCols {
-		g := row.Glyphs[c]
-		// The row-walker emits a clean fixed grid (2 slots per column). The
-		// trailing half-slot is normally a space, but the walker can place a
-		// crossing diagonal there (Gap) so it weaves between two intact pipes.
 		trailing := GlyphSpace
 		if c < len(row.Gap) {
 			trailing = row.Gap[c]
 		}
-		slots = append(slots, g, trailing)
-	}
-	for len(slots) < 2*numCols {
-		slots = append(slots, GlyphSpace)
+		slots = append(slots, row.Glyphs[c], trailing)
 	}
 	*slotsBuf = slots
 
-	// Determine right edge: stagger rows render up to the rightmost col with
-	// non-space content; node rows do the same (with at least col 0).
-	lastActive := -1
-	for c := range numCols {
-		if row.Glyphs[c] != GlyphSpace {
-			lastActive = c
-		}
+	// Draw through the rightmost glyph in either kind of slot, and no further:
+	// a gap diagonal can sit past the last column that holds anything, and
+	// whatever follows the last glyph is padding.
+	end := len(slots)
+	for end > 0 && slots[end-1] == GlyphSpace {
+		end--
 	}
-	// Gaps hold crossing diagonals a half-slot right of their column. One that
-	// sits past the last active pipe -- a birth diagonal over a not-yet-settled
-	// lane, or an edge routed across an empty column -- still has to render.
-	// Counting only primary glyphs would truncate it off the right edge,
-	// dropping the diagonal and leaving a bare pipe row (the diagonal then
-	// appears to skip a column each step, only surfacing on its even-slot rows).
-	lastGap := -1
-	for c := 0; c < numCols && c < len(row.Gap); c++ {
-		if row.Gap[c] != GlyphSpace {
-			lastGap = c
-		}
-	}
-	if row.Node == nil {
-		if lastActive < 0 && lastGap < 0 {
-			return buf
-		}
-	} else if lastActive < 0 {
-		lastActive = 0
-	}
-
-	slotEnd := 2 * (lastActive + 1) // through the last active column's trailing gap
-	if g := 2*lastGap + 2; g > slotEnd {
-		slotEnd = g // extend to cover a diagonal in a trailing gap slot
-	}
-	buf = writeSlotsTo(buf, slots[:slotEnd], st)
-
-	if row.Node == nil {
-		return buf
-	}
+	buf = writeSlotsTo(buf, slots[:end], st)
 
 	// Label is opaque -- callers embed ANSI codes pre-Layout if they want
 	// per-segment coloring.
-	buf = append(buf, row.Node.Label...)
+	if row.Node != nil && row.Node.Label != "" {
+		buf = append(buf, ' ')
+		buf = append(buf, row.Node.Label...)
+	}
 	return buf
 }
 
