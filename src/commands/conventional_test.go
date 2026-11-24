@@ -150,23 +150,6 @@ func TestColorCommitSubject_ReleaseNoTags(t *testing.T) {
 	assert.Equal(t, strings.Contains(got, ansiBoldYellow+"v0.17.0"+ansiReset), false)
 }
 
-func TestExtractTags(t *testing.T) {
-	cases := map[string][]string{
-		"abc1234 (tag: v0.17.0, origin/main, origin/HEAD) release: v0.17.0": {"v0.17.0"},
-		"abc1234 (HEAD -> main, tag: v1.0, tag: latest) release: v1.0":      {"v1.0", "latest"},
-		"abc1234 (origin/main) feat: thing":                                 nil,
-		"abc1234 feat: thing":                                               nil,
-	}
-	for in, want := range cases {
-		got := extractTags(in)
-		if want == nil {
-			assert.Equal(t, len(got), 0)
-		} else {
-			assert.EqualArrays(t, got, want)
-		}
-	}
-}
-
 func TestColorCommitSubject_NoColor(t *testing.T) {
 	t.Setenv("NO_COLOR", "1")
 	in := "feat(x): y"

@@ -128,29 +128,3 @@ func matchesAnyTag(rest string, tags []string) bool {
 	}
 	return slices.Contains(tags, r)
 }
-
-// extractTags pulls "tag: <name>" entries out of the first parenthesised
-// decoration block of a `git log --decorate` line. ANSI escapes are stripped
-// before parsing, so this works on colored and uncolored input alike.
-func extractTags(line string) []string {
-	plain := ansiSeq.ReplaceAllString(line, "")
-	open := strings.Index(plain, "(")
-	if open < 0 {
-		return nil
-	}
-	rel := strings.Index(plain[open:], ")")
-	if rel < 0 {
-		return nil
-	}
-	inner := plain[open+1 : open+rel]
-	var tags []string
-	for p := range strings.SplitSeq(inner, ", ") {
-		p = strings.TrimSpace(p)
-		if t, ok := strings.CutPrefix(p, "tag: "); ok {
-			tags = append(tags, t)
-		}
-	}
-	return tags
-}
-
-var ansiSeq = regexp.MustCompile(`\x1b\[[0-9;]*m`)
