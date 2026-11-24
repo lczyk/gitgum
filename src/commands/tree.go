@@ -83,8 +83,9 @@ func resolveSinceArg(r git.Repo, dur time.Duration, sinceArg string) (string, er
 	if err != nil {
 		return "", fmt.Errorf("parsing commit epoch: %w", err)
 	}
+	// Keep the zone suffix. git reads a zoneless date as local time.
 	cutoff := time.Unix(epoch, 0).Add(-dur)
-	return cutoff.UTC().Format("2006-01-02T15:04:05"), nil
+	return cutoff.UTC().Format(time.RFC3339), nil
 }
 
 func (t *TreeCommand) Execute(args []string) error {
@@ -146,7 +147,7 @@ func (t *TreeCommand) runFollow(sinceArg string, maxCount int) error {
 		cachedErr    error
 		forceRender  = true
 		scrollOffset = 0
-		tailMode     = true
+		tailMode     = t.startsAtTail()
 	)
 
 	refreshCache := func() {
@@ -195,6 +196,13 @@ func (t *TreeCommand) runFollow(sinceArg string, maxCount int) error {
 			}
 		}
 	}
+}
+
+// startsAtTail reports whether the follow view opens pinned to its last rows.
+// It opens on the newest commits either way: those are the last rows by
+// default and the first ones under --reverse.
+func (t *TreeCommand) startsAtTail() bool {
+	return !t.Reverse
 }
 
 // handleFollowKey applies a key event to the follow-mode scroll state.
