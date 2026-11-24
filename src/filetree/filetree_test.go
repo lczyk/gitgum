@@ -14,6 +14,14 @@ func render(items []filetree.Item, opt filetree.Opts) string {
 	return b.String()
 }
 
+// The box-drawing pieces as escapes, for goldens that have to stay ascii in
+// the source.
+const (
+	tee   = "\u251c\u2500 "
+	elbow = "\u2514\u2500 "
+	bar   = "\u2502  "
+)
+
 func paths(p ...string) []filetree.Item {
 	out := make([]filetree.Item, len(p))
 	for i, s := range p {
@@ -35,6 +43,12 @@ func TestTree(t *testing.T) {
 		"blank paths are skipped": {
 			items: paths("", "/", "go.mod"),
 			want:  "go.mod\n",
+		},
+		"a run of slashes is one separator": {
+			items: paths("a//b", "/a/c/"),
+			want: "a/\n" +
+				tee + "b\n" +
+				elbow + "c\n",
 		},
 		"top level is flush and name-sorted": {
 			items: paths("go.mod", "delete_me"),
@@ -132,8 +146,9 @@ func TestTree_FoldOver(t *testing.T) {
 	got := render(items, filetree.Opts{FoldOver: 2})
 	assert.EqualLineByLine(t, got, "go.mod\nnode_modules/ (3 files)\n")
 
-	// Under the threshold nothing folds, and no count line appears.
-	got = render(items, filetree.Opts{FoldOver: 10})
+	// "Over" is strict: a directory holding exactly the threshold is drawn out,
+	// and no count line appears.
+	got = render(items, filetree.Opts{FoldOver: 3})
 	assert.EqualLineByLine(t, got,
 		"go.mod\n"+
 			"node_modules/\n"+
@@ -143,16 +158,38 @@ func TestTree_FoldOver(t *testing.T) {
 			"   └─ 3\n")
 }
 
+// A directory that is an item itself carries a decoration the fold line has
+// no room for, so it is never folded away -- only what is under it is.
+func TestTree_FoldOverKeepsDirectoryItems(t *testing.T) {
+	items := []filetree.Item{
+		{Path: "a", Prefix: "[??] ", IsDir: true},
+		{Path: "a/b/1"},
+		{Path: "a/b/2"},
+	}
+	got := render(items, filetree.Opts{FoldOver: 1})
+	assert.EqualLineByLine(t, got, "[??] a/\n"+elbow+"b/ (2 files)\n")
+}
+
 // A folded directory reports the leaves it stands for, so the trailing budget
 // line must not count them again.
 func TestTree_FoldOverIsNotDoubleCounted(t *testing.T) {
-	items := paths("a/1", "a/2", "a/3", "b/1", "b/2")
+	items := paths("a/1", "a/2", "a/3", "b/1", "b/2", "c/1", "c/2")
+
+	// Everything folds and nothing is cut: no trailing line at all.
 	got := render(items, filetree.Opts{FoldOver: 1})
-	assert.EqualLineByLine(t, got, "a/ (3 files)\nb/ (2 files)\n")
+	assert.EqualLineByLine(t, got, "a/ (3 files)\nb/ (2 files)\nc/ (2 files)\n")
+
+	// The budget cuts c/ off. The trailing line counts its two leaves and
+	// only those: counting the folded five again would push it to seven,
+	// counting them twice as reported would swallow the line.
+	got = render(items, filetree.Opts{FoldOver: 1, MaxLines: 2})
+	assert.EqualLineByLine(t, got, "a/ (3 files)\nb/ (2 files)\n... and 2 more\n")
 }
 
+// The more line counts leaves, not children: the two files under a/4/ both
+// count, though a/4 is a single undrawn child.
 func TestTree_MaxChildren(t *testing.T) {
-	items := paths("a/1", "a/2", "a/3", "a/4", "a/5")
+	items := paths("a/1", "a/2", "a/3", "a/4/x", "a/4/y")
 	got := render(items, filetree.Opts{MaxChildren: 2})
 	assert.EqualLineByLine(t, got,
 		"a/\n"+
@@ -230,9 +267,20 @@ func TestTree_BothCapsCountDisjointly(t *testing.T) {
 			"... and 1 more\n")
 }
 
+// Dim wraps every piece of box drawing -- branch and the padding under it --
+// and the count on a folded directory, and nothing else.
 func TestTree_Dim(t *testing.T) {
-	got := render(paths("a/b"), filetree.Opts{Dim: func(s string) string { return "<" + s + ">" }})
-	assert.EqualLineByLine(t, got, "a/\n<└─ >b\n")
+	dim := func(s string) string { return "<" + s + ">" }
+
+	got := render(paths("a/b/1", "a/c"), filetree.Opts{Dim: dim})
+	assert.EqualLineByLine(t, got,
+		"a/\n"+
+			"<"+tee+">b/\n"+
+			"<"+bar+"><"+elbow+">1\n"+
+			"<"+elbow+">c\n")
+
+	got = render(paths("a/1", "a/2"), filetree.Opts{Dim: dim, FoldOver: 1})
+	assert.EqualLineByLine(t, got, "a/ <(2 files)>\n")
 }
 
 func TestTree_QuotesAwkwardNames(t *testing.T) {
@@ -246,14 +294,14 @@ func TestTree_QuotesAwkwardNames(t *testing.T) {
 
 func TestFlat(t *testing.T) {
 	items := []filetree.Item{
-		{Path: "pkg/go.mod", Prefix: " M "},
+		{Path: "pkg/go.mod", Prefix: " M ", Suffix: " (+1,-2)"},
 		{Path: "sp ace.txt", Prefix: "?? "},
 		{Path: "untracked_dir", Prefix: "?? ", IsDir: true},
 	}
 	var b strings.Builder
 	filetree.Flat(&b, items, filetree.Opts{})
 	assert.EqualLineByLine(t, b.String(),
-		" M pkg/go.mod\n"+
+		" M pkg/go.mod (+1,-2)\n"+
 			"?? \"sp ace.txt\"\n"+
 			"?? untracked_dir/\n")
 }
@@ -262,6 +310,25 @@ func TestFlat_MaxLines(t *testing.T) {
 	var b strings.Builder
 	filetree.Flat(&b, paths("1", "2", "3", "4"), filetree.Opts{MaxLines: 2})
 	assert.EqualLineByLine(t, b.String(), "1\n2\n... and 2 more\n")
+}
+
+// Blank paths draw nothing in Tree, so they draw nothing here either -- and
+// they are not counted as cut off.
+func TestFlat_SkipsBlankPaths(t *testing.T) {
+	items := []filetree.Item{
+		{Path: "1"},
+		{Path: "", Prefix: "?? "},
+		{Path: "/", Prefix: "?? ", IsDir: true},
+		{Path: "2"},
+		{Path: "3"},
+	}
+	var b strings.Builder
+	filetree.Flat(&b, items, filetree.Opts{})
+	assert.EqualLineByLine(t, b.String(), "1\n2\n3\n")
+
+	b.Reset()
+	filetree.Flat(&b, items, filetree.Opts{MaxLines: 2})
+	assert.EqualLineByLine(t, b.String(), "1\n2\n... and 1 more\n")
 }
 
 func TestQuoteName(t *testing.T) {
@@ -275,6 +342,11 @@ func TestQuoteName(t *testing.T) {
 		"café.txt":      "café.txt",
 		"日本.txt":        "日本.txt",
 		"":              "",
+
+		// Quoted for the space, but the letter itself is not escaped.
+		"caf\u00e9 x": "\"caf\u00e9 x\"",
+		// Not utf-8 (a latin-1 name, say): the raw byte must not reach the terminal.
+		"caf\xe9.txt": `"caf\xe9.txt"`,
 	}
 	for in, want := range cases {
 		t.Run(in, func(t *testing.T) {
