@@ -1,4 +1,4 @@
-// Package filetree draws a list of slash-separated paths as an ascii tree.
+// Package filetree draws a list of slash-separated paths as a box-drawing tree.
 //
 // It knows nothing about git, and nothing about the filesystem: it renders the
 // paths it is handed and no others, and every count it prints counts those.
@@ -64,12 +64,18 @@ func Tree(w io.Writer, items []Item, opt Opts) {
 	r.finish()
 }
 
-// Flat draws one line per item, full path each time. It honours MaxLines and
-// quotes names the same way Tree does; the fold and MaxChildren options have
-// nothing to act on and are ignored.
+// Flat draws one line per item, full path each time. It honours MaxLines,
+// skips blank paths and quotes names the same way Tree does; the fold and
+// MaxChildren options have nothing to act on and are ignored.
 func Flat(w io.Writer, items []Item, opt Opts) {
-	r := newRenderer(w, opt, len(items))
+	named := make([]int, 0, len(items))
 	for i := range items {
+		if strings.Trim(items[i].Path, "/") != "" {
+			named = append(named, i)
+		}
+	}
+	r := newRenderer(w, opt, len(named))
+	for _, i := range named {
 		name := renderName(strings.Trim(items[i].Path, "/"), items[i].IsDir)
 		if !r.emit(items[i].Prefix + name + items[i].Suffix) {
 			break
@@ -89,15 +95,12 @@ type node struct {
 // build turns paths into a tree. A path lands on the node its last segment
 // names, so an entry for a directory and entries for files inside it can
 // coexist -- the directory node then carries an item and children both.
+// Any run of slashes is one separator, which leaves no segment empty.
 func build(items []Item) *node {
 	root := &node{children: map[string]*node{}}
 	for i := range items {
-		path := strings.Trim(items[i].Path, "/")
-		if path == "" {
-			continue
-		}
 		cur := root
-		parts := strings.Split(path, "/")
+		parts := strings.FieldsFunc(items[i].Path, func(r rune) bool { return r == '/' })
 		for j, seg := range parts {
 			child, ok := cur.children[seg]
 			if !ok {
@@ -263,7 +266,7 @@ func renderName(name string, isDir bool) string {
 		parts[i] = QuoteName(p)
 	}
 	out := strings.Join(parts, "/")
-	if isDir && out != "" {
+	if isDir {
 		out += "/"
 	}
 	return out
