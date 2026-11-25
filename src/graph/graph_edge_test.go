@@ -28,6 +28,35 @@ func TestEdge_CyclicGraph(t *testing.T) {
 * a`)
 }
 
+// TestEdge_CyclicGraphWithFloat: the float closure walks children, and in a
+// cycle every node is its own descendant. It still has to terminate.
+func TestEdge_CyclicGraphWithFloat(t *testing.T) {
+	t.Parallel()
+	nodes := []graph.Node{
+		{ID: "a", Label: "a", Parents: []string{"b"}, Epoch: 1, Float: true},
+		{ID: "b", Label: "b", Parents: []string{"a"}, Epoch: 2},
+		{ID: "tip", Label: "tip", Parents: []string{"a"}, Epoch: 3},
+	}
+	assertGraph(t, nodes, `* b
+* a
+* tip`)
+}
+
+// TestEdge_EmptyID: "" is an id like any other. Once y's lane ends, its
+// column is free, and a free column must not pass for a lane heading to "".
+func TestEdge_EmptyID(t *testing.T) {
+	t.Parallel()
+	nodes := []graph.Node{
+		{ID: "", Label: "unnamed root", Epoch: 1},
+		{ID: "y", Label: "y", Epoch: 2},
+		{ID: "m", Label: "m", Parents: []string{"", "y"}, Epoch: 3},
+	}
+	assertGraph(t, nodes, `* unnamed root
+| * y
+v/
+* m`)
+}
+
 // TestEdge_SelfParent: a node listing itself as parent must not loop, and
 // must not grow a second row or a column beside itself.
 func TestEdge_SelfParent(t *testing.T) {
