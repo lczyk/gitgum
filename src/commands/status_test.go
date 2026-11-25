@@ -4,6 +4,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/lczyk/assert"
 	"github.com/lczyk/assert/require"
@@ -176,18 +177,18 @@ func TestParseSections_Errors(t *testing.T) {
 	}
 }
 
-func TestStatusCommand_FollowRequiresTTY(t *testing.T) {
+func TestStatusCommand_WatchRequiresTTY(t *testing.T) {
 	t.Parallel()
 	dir := temp_repo.NewRepo(t)
 
-	interval := 2.0
+	interval := watchInterval(2 * time.Second)
 	cmd := &StatusCommand{
-		cmdIO:  cmdIO{Out: &strings.Builder{}, Repo: git.Repo{Dir: dir}},
-		Follow: &interval,
+		cmdIO: cmdIO{Out: &strings.Builder{}, Repo: git.Repo{Dir: dir}},
+		Watch: &interval,
 	}
 	err := cmd.Execute(nil)
 
-	assert.Error(t, err, assert.AnyError, "follow without tty should error")
+	assert.Error(t, err, assert.AnyError, "watch without tty should error")
 	assert.ContainsString(t, err.Error(), "tty")
 }
 

@@ -6,32 +6,63 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/lczyk/assert"
 	"github.com/lczyk/assert/require"
 	"github.com/lczyk/gitgum/src/litescreen"
 )
 
-// The test frame is followCols wide and shows followBodyRows body rows: the
+func TestWatchInterval(t *testing.T) {
+	cases := map[string]time.Duration{
+		"2":      2 * time.Second,
+		"2.5":    2500 * time.Millisecond,
+		"3s":     3 * time.Second,
+		"1m":     time.Minute,
+		"1500ms": 1500 * time.Millisecond,
+		"1":      time.Second,
+		// under the floor: raised to it, whichever way it is spelled
+		"0.2":   time.Second,
+		"250ms": time.Second,
+		"0":     time.Second,
+		"-3":    time.Second,
+	}
+	for in, want := range cases {
+		t.Run(in, func(t *testing.T) {
+			var w watchInterval
+			require.NoError(t, w.UnmarshalFlag(in))
+			assert.Equal(t, time.Duration(w), want)
+		})
+	}
+	for _, in := range []string{"", "junk", "3x", "nan", "inf", "s"} {
+		t.Run("rejects "+in, func(t *testing.T) {
+			w := watchInterval(7 * time.Second)
+			assert.That(t, w.UnmarshalFlag(in) != nil, "%q should not parse", in)
+			assert.Equal(t, w, watchInterval(7*time.Second), "a rejected value must not be stored")
+		})
+	}
+}
+
+// The test frame is watchCols wide and shows watchBodyRows body rows: the
 // screen is one row taller, for the header.
 const (
-	followCols     = 40
-	followBodyRows = 10
+	watchCols     = 40
+	watchBodyRows = 10
 )
 
-// newTestFollowFrame returns a frame on a headless screen, plus everything
+// newTestWatchFrame returns a frame on a headless screen, plus everything
 // the screen writes out.
-func newTestFollowFrame(t *testing.T) (*followFrame, *bytes.Buffer) {
+func newTestWatchFrame(t *testing.T) (*watchFrame, *bytes.Buffer) {
 	t.Helper()
 	var out bytes.Buffer
 	scr, err := litescreen.NewWithOptions(litescreen.Options{
 		Out:  &out,
-		Size: func() (int, int) { return followCols, followBodyRows + 1 },
+		Size: func() (int, int) { return watchCols, watchBodyRows + 1 },
 	})
 	require.NoError(t, err)
 	require.NoError(t, scr.Init())
 	t.Cleanup(scr.Fini)
-	return newFollowFrame(scr), &out
+	return newWatchFrame(scr), &out
 }
 
 func numberedLines(n int) []string {
@@ -42,16 +73,16 @@ func numberedLines(n int) []string {
 	return lines
 }
 
-// draw runs one redraw the way the follow loops do.
-func (f *followFrame) draw(lines []string, off *int, tail *bool, err error) {
+// draw runs one redraw the way the watch loops do.
+func (f *watchFrame) draw(lines []string, off *int, tail *bool, err error) {
 	f.Begin()
-	f.Header(2, "interval", "q exit")
+	f.Header(watchInterval(2*time.Second), "interval", "q exit")
 	f.Body(lines, off, tail, err)
 	f.End()
 }
 
-func TestFollowFrame_BodyScrollState(t *testing.T) {
-	const bottom = 30 - followBodyRows // max offset for 30 lines
+func TestWatchFrame_BodyScrollState(t *testing.T) {
+	const bottom = 30 - watchBodyRows // max offset for 30 lines
 	cases := map[string]struct {
 		lines    int
 		off      int
@@ -68,7 +99,7 @@ func TestFollowFrame_BodyScrollState(t *testing.T) {
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			f, _ := newTestFollowFrame(t)
+			f, _ := newTestWatchFrame(t)
 			off, tail := tc.off, tc.tail
 			f.draw(numberedLines(tc.lines), &off, &tail, nil)
 			assert.Equal(t, off, tc.wantOff)
@@ -79,18 +110,18 @@ func TestFollowFrame_BodyScrollState(t *testing.T) {
 
 // Scrolling down to the bottom by hand re-arms tail, so rows that arrive
 // afterwards stay in view. Scrolling anywhere short of it does not.
-func TestFollowFrame_BodyTailResume(t *testing.T) {
+func TestWatchFrame_BodyTailResume(t *testing.T) {
 	for name, tc := range map[string]struct {
 		scrollTo int
 		wantOff  int
 		wantTail bool
 	}{
-		"at the old bottom":    {30 - followBodyRows, 40 - followBodyRows, true},
-		"short of the bottom":  {30 - followBodyRows - 1, 30 - followBodyRows - 1, false},
+		"at the old bottom":    {30 - watchBodyRows, 40 - watchBodyRows, true},
+		"short of the bottom":  {30 - watchBodyRows - 1, 30 - watchBodyRows - 1, false},
 		"g at the top is kept": {0, 0, false},
 	} {
 		t.Run(name, func(t *testing.T) {
-			f, _ := newTestFollowFrame(t)
+			f, _ := newTestWatchFrame(t)
 			off, tail := tc.scrollTo, false
 			f.draw(numberedLines(30), &off, &tail, nil)
 			require.Equal(t, off, tc.scrollTo)
@@ -106,9 +137,9 @@ func TestFollowFrame_BodyTailResume(t *testing.T) {
 // An error replaces the body for one redraw without disturbing the scroll
 // state or what the frame remembers of the last bottom: a view parked there
 // still picks tail back up when git recovers with more rows.
-func TestFollowFrame_BodyErrorKeepsScrollState(t *testing.T) {
-	const bottom = 30 - followBodyRows
-	f, _ := newTestFollowFrame(t)
+func TestWatchFrame_BodyErrorKeepsScrollState(t *testing.T) {
+	const bottom = 30 - watchBodyRows
+	f, _ := newTestWatchFrame(t)
 	off, tail := bottom, false
 	f.draw(numberedLines(30), &off, &tail, nil)
 
@@ -117,14 +148,14 @@ func TestFollowFrame_BodyErrorKeepsScrollState(t *testing.T) {
 	assert.That(t, !tail, "tail untouched by the error")
 
 	f.draw(numberedLines(40), &off, &tail, nil)
-	assert.Equal(t, off, 40-followBodyRows)
+	assert.Equal(t, off, 40-watchBodyRows)
 	assert.That(t, tail, "tail re-armed from the bottom remembered across the error")
 }
 
 // The '>' on the header row says a visible line runs past the right edge. Its
 // cell is otherwise blank, so it shows up in the output only when painted.
-func TestFollowFrame_TruncationIndicator(t *testing.T) {
-	fits := strings.Repeat("x", followCols)
+func TestWatchFrame_TruncationIndicator(t *testing.T) {
+	fits := strings.Repeat("x", watchCols)
 	clipped := fits + "x"
 	cases := map[string]struct {
 		lines []string
@@ -135,11 +166,11 @@ func TestFollowFrame_TruncationIndicator(t *testing.T) {
 		"a visible line one column too wide":     {[]string{"a", clipped}, true},
 		"escapes do not count towards the width": {[]string{ansiRed + fits + ansiReset}, false},
 		// 11 lines, 10 rows: the clipped one is the first row scrolled off.
-		"a clipped line below the visible rows": {append(numberedLines(followBodyRows), clipped), false},
+		"a clipped line below the visible rows": {append(numberedLines(watchBodyRows), clipped), false},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			f, out := newTestFollowFrame(t)
+			f, out := newTestWatchFrame(t)
 			out.Reset()
 			off, tail := 0, false
 			f.draw(tc.lines, &off, &tail, nil)
@@ -148,20 +179,20 @@ func TestFollowFrame_TruncationIndicator(t *testing.T) {
 	}
 }
 
-// The follow view opens on the newest commits in both orders: the last rows
+// The watch view opens on the newest commits in both orders: the last rows
 // by default, the first rows under --reverse -- and a reversed view stays on
 // them as history grows, with nothing re-arming tail behind its back.
-func TestTreeCommand_FollowOpensOnNewest(t *testing.T) {
+func TestTreeCommand_WatchOpensOnNewest(t *testing.T) {
 	for name, tc := range map[string]struct {
 		reverse   bool
 		wantFirst int // index of the first visible line
 	}{
-		"oldest-first: newest are the last rows": {false, 30 - followBodyRows},
+		"oldest-first: newest are the last rows": {false, 30 - watchBodyRows},
 		"reverse: newest are the first rows":     {true, 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			cmd := &TreeCommand{Reverse: tc.reverse}
-			f, _ := newTestFollowFrame(t)
+			f, _ := newTestWatchFrame(t)
 			off, tail := 0, cmd.startsAtTail()
 			f.draw(numberedLines(30), &off, &tail, nil)
 			assert.Equal(t, off, tc.wantFirst)

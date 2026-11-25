@@ -86,17 +86,17 @@ _gitgum_completion() {
             return 0
             ;;
         gitgum_tree)
-            opts="--since --all -a --follow -f -h --help"
+            opts="--max-count -n --reverse -r --no-head-float --watch -w -h --help"
             COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
             return 0
             ;;
         gitgum_diff)
-            opts="--mode -m --follow -f -h --help"
+            opts="--mode -m --watch -w -h --help"
             COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
             return 0
             ;;
         gitgum_status)
-            opts="all branch remote worktree changes head -a --all --flat -f --follow -h --help"
+            opts="all branch remote worktree changes head -a --all --flat -w --watch -h --help"
             COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
             return 0
             ;;

@@ -10,13 +10,14 @@ import (
 	"github.com/lczyk/gitgum/src/graph"
 )
 
-func (t *TreeCommand) renderNative(w io.Writer, sinceArg string, maxCount int) error {
+// renderNative draws the graph of the newest maxCount commits across all
+// branches, or of every commit when maxCount is 0.
+func (t *TreeCommand) renderNative(w io.Writer, maxCount int) error {
 	r := t.repo()
 
+	// --date-order holds a commit back until all its children are out, so
+	// cutting the list at maxCount never shows a commit without a child of its.
 	gitArgs := logArgs("--all", "--date-order")
-	if sinceArg != "" {
-		gitArgs = append(gitArgs, "--since", sinceArg)
-	}
 	if maxCount > 0 {
 		gitArgs = append(gitArgs, fmt.Sprintf("-%d", maxCount))
 	}
@@ -26,19 +27,25 @@ func (t *TreeCommand) renderNative(w io.Writer, sinceArg string, maxCount int) e
 		return fmt.Errorf("git log: %w", runErr)
 	}
 
-	// --since is a global commit-date filter, so it can drop HEAD itself (and
-	// the commits linking it to its in-window descendants) when the checked-out
-	// commit predates the window (e.g. detached onto an old commit). That leaves
-	// head-float with nothing to anchor on. Splice those lines back in so HEAD
-	// stays in the graph, connected, and can sink to the bottom.
-	if !t.NoHeadFloat {
-		if extra := t.headFloatLines(nodeIDs(stdout)); len(extra) > 0 {
-			stdout = strings.Join(extra, "\n") + "\n" + stdout
-		}
-	}
-
 	useColor := colorEnabled()
 	nodes := parseNativeCommits(stdout, useColor, !t.NoHeadFloat)
+
+	// The count cuts by date across every branch, so it can drop HEAD itself
+	// (and the commits linking it to its in-window descendants) when the
+	// checked-out commit is older than the window, e.g. detached onto an old
+	// commit. That leaves head-float with nothing to anchor on. Splice those
+	// commits back in so HEAD stays in the graph, connected, and can sink to
+	// the bottom.
+	// PERF: a window that holds HEAD says so in its decorations, which spares
+	// the usual case the lookup and its git calls.
+	if !t.NoHeadFloat && !slices.ContainsFunc(nodes, func(n graph.Node) bool { return n.Float }) {
+		ids := make([]string, len(nodes))
+		for i := range nodes {
+			ids[i] = nodes[i].ID
+		}
+		extra := strings.Join(t.headFloatLines(ids), "\n")
+		nodes = append(parseNativeCommits(extra, useColor, true), nodes...)
+	}
 	if len(nodes) == 0 {
 		return nil
 	}
@@ -77,24 +84,6 @@ func logArgs(rest ...string) []string {
 	return append([]string{"log", "--decorate=full", logFormat}, rest...)
 }
 
-// nodeIDs extracts the %H node id (leading field) from each line of git-log
-// output, ignoring blanks. Only the leading field counts: the same hash also
-// appears in the %P parent fields of a commit's children, and those are not
-// nodes in the window.
-func nodeIDs(raw string) []string {
-	lines := strings.Split(strings.TrimSpace(raw), "\n")
-	ids := make([]string, 0, len(lines))
-	for _, ln := range lines {
-		if ln == "" {
-			continue
-		}
-		if id, _, ok := strings.Cut(ln, " "); ok && id != "" {
-			ids = append(ids, id)
-		}
-	}
-	return ids
-}
-
 // bridgeRangesPerCall bounds how many `HEAD..<sha>` ranges ride on one `git
 // log`. Unbatched it is one per in-window commit, which a wide window pushes
 // past the exec limit -- "argument list too long", i.e. no graph at all. git
@@ -103,9 +92,9 @@ const bridgeRangesPerCall = 256
 
 // headFloatLines returns extra git-log lines to splice into the main output so
 // the checked-out commit (HEAD) and the commits bridging it to its in-window
-// descendants stay visible -- --since can filter HEAD and that connecting chain
-// out. windowIDs are the %H node ids already present in raw. Returns nil when
-// HEAD is already shown (the common in-window case) or on lookup failure.
+// descendants stay visible -- the commit count can cut HEAD and that connecting
+// chain out. windowIDs are the ids of the commits already shown. Returns nil
+// when HEAD is among them or on lookup failure.
 func (t *TreeCommand) headFloatLines(windowIDs []string) []string {
 	r := t.repo()
 	idOut, _, err := r.Run("rev-parse", "HEAD")

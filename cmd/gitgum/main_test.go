@@ -5,29 +5,125 @@ import (
 	"fmt"
 	"reflect"
 	"testing"
+	"time"
 
 	flags "github.com/jessevdk/go-flags"
 	"github.com/lczyk/assert"
 	"github.com/lczyk/gitgum/internal/ui"
 )
 
-func TestHoistFollow(t *testing.T) {
-	cases := []struct {
-		in, want []string
+// parseOnly parses args the way main does, without running the command.
+func parseOnly(t *testing.T, args ...string) (*Options, error) {
+	t.Helper()
+	var opts Options
+	parser := newParser(&opts)
+	parser.CommandHandler = func(flags.Commander, []string) error { return nil }
+	_, err := parser.ParseArgs(args)
+	return &opts, err
+}
+
+// -n takes its number attached, after "=" or as the next argument, and a
+// negative one is still a number rather than the next flag.
+func TestTreeCountSpellings(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want int
 	}{
-		{[]string{"gg", "-f", "status"}, []string{"gg", "status", "-f"}},
-		{[]string{"gg", "--follow", "tree"}, []string{"gg", "tree", "--follow"}},
-		{[]string{"gg", "-f=5", "status"}, []string{"gg", "status", "-f=5"}},
-		{[]string{"gg", "-f", "tree", "-f"}, []string{"gg", "tree", "-f", "-f"}},       // double -f == single
-		{[]string{"gg", "-f", "foo"}, []string{"gg", "foo", "-f"}},                     // unknown-cmd errors like `gg foo -f`
-		{[]string{"gg", "status", "-f"}, []string{"gg", "status", "-f"}},               // already correct, untouched
-		{[]string{"gg", "status"}, []string{"gg", "status"}},                           // no follow, untouched
-		{[]string{"gg", "-f"}, []string{"gg", "-f"}},                                   // no command, untouched
-		{[]string{"gg", "--version", "status"}, []string{"gg", "--version", "status"}}, // non-follow flag bails
+		{[]string{"tree"}, 0},
+		{[]string{"tree", "-n", "100"}, 100},
+		{[]string{"tree", "-n100"}, 100},
+		{[]string{"tree", "-n=100"}, 100},
+		{[]string{"tree", "--max-count", "100"}, 100},
+		{[]string{"tree", "--max-count=100"}, 100},
+		{[]string{"tree", "-n", "-1"}, -1},
+		{[]string{"tree", "-n-1"}, -1},
+		{[]string{"tree", "-n=-1"}, -1},
+		{[]string{"tree", "--max-count=-1"}, -1},
+		{[]string{"t", "-rn", "-1"}, -1},
+	} {
+		opts, err := parseOnly(t, tc.args...)
+		assert.NoError(t, err, tc.args)
+		assert.Equal(t, int(opts.Tree.Count), tc.want, tc.args)
 	}
-	for _, c := range cases {
-		got := hoistFollow(c.in)
-		assert.That(t, reflect.DeepEqual(got, c.want), "hoistFollow(%v) = %v, want %v", c.in, got, c.want)
+	// What -n cannot mean is a usage error, caught before the command runs.
+	for _, args := range [][]string{
+		{"tree", "-n"}, {"tree", "-n", "many"}, {"tree", "-n=1.5"},
+		{"tree", "-n", "0"}, {"tree", "-n0"}, {"tree", "-n", "-2"}, {"tree", "-n=-100"},
+	} {
+		_, err := parseOnly(t, args...)
+		var flagsErr *flags.Error
+		assert.That(t, errors.As(err, &flagsErr), "%v: want a flag error, got %v", args, err)
+		assert.Equal(t, report(err), exitUsage, args)
+	}
+}
+
+// --watch takes an optional interval, which has to be attached: a separate
+// word after it stays a positional argument.
+func TestWatchSpellings(t *testing.T) {
+	type picked struct {
+		on       bool
+		interval time.Duration
+	}
+	get := map[string]func(*Options) picked{
+		"status": func(o *Options) picked {
+			if o.Status.Watch == nil {
+				return picked{}
+			}
+			return picked{true, time.Duration(*o.Status.Watch)}
+		},
+		"tree": func(o *Options) picked {
+			if o.Tree.Watch == nil {
+				return picked{}
+			}
+			return picked{true, time.Duration(*o.Tree.Watch)}
+		},
+		"diff": func(o *Options) picked {
+			if o.Diff.Watch == nil {
+				return picked{}
+			}
+			return picked{true, time.Duration(*o.Diff.Watch)}
+		},
+	}
+	for cmd, watch := range get {
+		for _, tc := range []struct {
+			flag string
+			want picked
+		}{
+			{"", picked{}},
+			{"-w", picked{true, 2 * time.Second}},
+			{"--watch", picked{true, 2 * time.Second}},
+			{"-w5", picked{true, 5 * time.Second}},
+			{"-w=5", picked{true, 5 * time.Second}},
+			{"-w3s", picked{true, 3 * time.Second}},
+			{"--watch=1500ms", picked{true, 1500 * time.Millisecond}},
+			{"--watch=0.1", picked{true, time.Second}},
+		} {
+			args := []string{cmd}
+			if tc.flag != "" {
+				args = append(args, tc.flag)
+			}
+			opts, err := parseOnly(t, args...)
+			assert.NoError(t, err, args)
+			assert.Equal(t, watch(opts), tc.want, args)
+		}
+		_, err := parseOnly(t, cmd, "--watch=soon")
+		assert.That(t, err != nil, "%s --watch=soon should not parse", cmd)
+	}
+
+	// A section list after a bare -w is still the section list.
+	opts, err := parseOnly(t, "status", "-w", "b,r")
+	assert.NoError(t, err)
+	assert.Equal(t, time.Duration(*opts.Status.Watch), 2*time.Second)
+	assert.That(t, opts.Status.Args.Sections != nil && *opts.Status.Args.Sections == "b,r", "sections lost")
+}
+
+// A flag belongs after its command. Ahead of it, it is a top-level flag,
+// and there is no top-level watch.
+func TestCommandFlagsAreNotHoisted(t *testing.T) {
+	for _, args := range [][]string{{"-w", "status"}, {"--watch", "tree"}, {"-n", "5", "tree"}} {
+		_, err := parseOnly(t, args...)
+		var flagsErr *flags.Error
+		assert.That(t, errors.As(err, &flagsErr) && flagsErr.Type == flags.ErrUnknownFlag, "%v: want an unknown-flag error, got %v", args, err)
 	}
 }
 

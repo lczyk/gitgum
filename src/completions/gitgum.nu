@@ -55,7 +55,7 @@ module completions {
     sections?: string@"nu-complete gitgum sections" # Comma-separated sections (default: changes,head)
     --all(-a)                # Render every section
     --flat                   # Flat porcelain list instead of tree
-    --follow(-f): float      # Follow mode: refresh every N seconds (default 2)
+    --watch(-w)              # Watch mode: redraw every 2s (attach an interval: -w5)
     --help(-h)               # Show help
   ]
 
@@ -68,15 +68,16 @@ module completions {
   ]
 
   export extern "__GITGUM_CMD__ tree" [
-    --since: string          # Limit to commits since <expr> (empty for all history)
-    --all(-a)                # Show the full history
-    --follow(-f): float      # Follow mode: refresh every N seconds
+    --max-count(-n): int     # Show the newest N commits, -1 for all (default 20)
+    --reverse(-r)            # Newest-first output
+    --no-head-float          # Don't float the checked-out commit to the bottom
+    --watch(-w)              # Watch mode: redraw every 2s (attach an interval: -w5)
     --help(-h)               # Show help
   ]
 
   export extern "__GITGUM_CMD__ diff" [
     --mode(-m): string       # Lock to a diff level: work, index, untracked, head
-    --follow(-f): float      # Follow mode: refresh every N seconds
+    --watch(-w)              # Watch mode: redraw every 2s (attach an interval: -w5)
     --help(-h)               # Show help
   ]
 

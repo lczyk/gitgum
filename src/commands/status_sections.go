@@ -414,7 +414,7 @@ func (r *statusReads) numstats() map[string]numstat {
 // wait blocks until every started read has finished, whether or not a section
 // wanted its answer. Nothing cancels a git subprocess once it is running, and
 // the process exits on the first section error, so a read left unclaimed would
-// be orphaned -- once per tick under --follow.
+// be orphaned -- once per tick under --watch.
 func (r *statusReads) wait() {
 	<-r.scanDone
 	<-r.headDone

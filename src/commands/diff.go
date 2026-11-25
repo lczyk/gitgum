@@ -17,7 +17,7 @@ import (
 )
 
 // diffModes is the set of modes addressable in auto cascade and in the
-// follow tab loop. "untracked" sits before "head" so that local untracked
+// watch tab loop. "untracked" sits before "head" so that local untracked
 // files surface in the cascade rather than falling through to the last
 // commit's diff -- otherwise a clean tree with only untracked files shows
 // HEAD~1..HEAD, which reads as "no local changes" when there are some.
@@ -30,12 +30,12 @@ const untrackedCountTimeout = 200 * time.Millisecond
 
 type DiffCommand struct {
 	cmdIO
-	Follow *float64 `long:"follow" short:"f" optional:"yes" optional-value:"2" description:"follow mode: refresh every N seconds (default 2, min 1)"`
-	Mode   string   `long:"mode" short:"m" description:"lock to a diff level: work (unstaged), index (staged), untracked, head (last commit). default: auto-cascade over work/index/untracked/head"`
+	Watch *watchInterval `long:"watch" short:"w" optional:"yes" optional-value:"2" value-name:"INTERVAL" description:"watch mode: redraw every INTERVAL, attached as -w5 or --watch=500ms (default 2s, min 1s)"`
+	Mode  string         `long:"mode" short:"m" description:"lock to a diff level: work (unstaged), index (staged), untracked, head (last commit). default: auto-cascade over work/index/untracked/head"`
 
 	// width is the column count the diffstat bars are laid out for. Zero means
 	// "measure os.Stdout", which is only right when that is where the output
-	// lands: --follow paints onto a litescreen of its own size, so it sets this.
+	// lands: --watch paints onto a litescreen of its own size, so it sets this.
 	width int
 }
 
@@ -49,8 +49,8 @@ func (d *DiffCommand) Execute(args []string) error {
 	if d.Mode != "" && d.Mode != "work" && d.Mode != "index" && d.Mode != "head" && d.Mode != "untracked" {
 		return fmt.Errorf("--mode must be one of: work, index, head, untracked")
 	}
-	if d.Follow != nil {
-		return d.runFollow()
+	if d.Watch != nil {
+		return d.runWatch()
 	}
 	return d.render(d.out())
 }
@@ -219,14 +219,11 @@ var emptyModeMessages = map[string]string{
 	"untracked": "(no untracked)",
 }
 
-func (d *DiffCommand) runFollow() error {
+func (d *DiffCommand) runWatch() error {
 	if !stdoutIsTTY() {
-		return errors.New("--follow requires a tty")
+		return errors.New("--watch requires a tty")
 	}
-	interval := *d.Follow
-	if interval < 1.0 {
-		interval = 1.0
-	}
+	interval := *d.Watch
 
 	scr, err := litescreen.New(0)
 	if err != nil {
@@ -242,7 +239,7 @@ func (d *DiffCommand) runFollow() error {
 	go scr.ChannelEvents(events, quit)
 	defer close(quit)
 
-	tick := time.NewTicker(time.Duration(interval * float64(time.Second)))
+	tick := time.NewTicker(time.Duration(interval))
 	defer tick.Stop()
 
 	// primary: the mode tab cycles from. shown with <> braces.
@@ -347,7 +344,7 @@ func (d *DiffCommand) runFollow() error {
 		}
 	}
 
-	frame := newFollowFrame(scr)
+	frame := newWatchFrame(scr)
 	redraw := func() {
 		frame.Begin()
 		frame.Header(interval, "", "j/k g/G tab q")
@@ -440,7 +437,7 @@ func (d *DiffCommand) runFollow() error {
 					}
 					refreshCache()
 				default:
-					if !handleFollowKey(ev, &scrollOffset, &tailMode, h) {
+					if !handleWatchKey(ev, &scrollOffset, &tailMode, h) {
 						return nil
 					}
 				}

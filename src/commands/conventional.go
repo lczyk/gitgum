@@ -97,7 +97,7 @@ func colorCommitSubject(s string, tags []string) string {
 	b.WriteString(col + typ + ansiReset)
 	if scope != "" {
 		// parens in the type colour, inner text dim (matches the
-		// `gg tree --follow` timer styling).
+		// `gg tree --watch` timer styling).
 		inner := scope[1 : len(scope)-1]
 		b.WriteString(col + "(" + ansiReset)
 		b.WriteString(ansiDim + ansiItalic + inner + ansiReset)

@@ -61,11 +61,11 @@ var bins = []binSpec{
 			// clone flag
 			"depth",
 			// tree / diff flags
-			"since", "mode",
+			"max-count", "mode",
 			// clean flag names (bare so fish's `-l changes` matches too)
 			"changes", "untracked", "ignored",
 			// status flag names
-			"flat", "follow",
+			"flat", "watch",
 			// status sections
 			"worktree", "changes", "head",
 			// release bumps and flag
@@ -76,13 +76,13 @@ var bins = []binSpec{
 		cases: []completionCase{
 			{"top-level", []string{""}, []string{"clone", "switch", "branch", "clean", "release", "replay-list", "pull", "tree", "diff", "doctor", "worktree-switch"}},
 			{"clone flags", []string{"clone", "--"}, []string{"--depth"}},
-			{"tree flags", []string{"tree", "--"}, []string{"--since", "--all", "--follow"}},
-			{"diff flags", []string{"diff", "--"}, []string{"--mode", "--follow"}},
+			{"tree flags", []string{"tree", "--"}, []string{"--max-count", "--reverse", "--no-head-float", "--watch"}},
+			{"diff flags", []string{"diff", "--"}, []string{"--mode", "--watch"}},
 			{"clean flags", []string{"clean", "--"}, []string{"--changes", "--untracked", "--ignored", "--all", "--yes"}},
-			{"status flags", []string{"status", "--"}, []string{"--all", "--flat", "--follow"}},
+			{"status flags", []string{"status", "--"}, []string{"--all", "--flat", "--watch"}},
 			{"status sections", []string{"status", ""}, []string{"all", "branch", "remote", "worktree", "changes", "head"}},
 			{"status alias sections", []string{"s", ""}, []string{"all", "branch", "remote", "worktree", "changes", "head"}},
-			{"tree alias flags", []string{"t", "--"}, []string{"--since", "--all", "--follow"}},
+			{"tree alias flags", []string{"t", "--"}, []string{"--max-count", "--reverse", "--no-head-float", "--watch"}},
 			{"branch alias flags", []string{"b", "--"}, []string{"--help"}},
 			{"push alias flags", []string{"p", "--"}, []string{"--help"}},
 			{"worktree back flags", []string{"worktree-switch-", "--"}, []string{"--help"}},

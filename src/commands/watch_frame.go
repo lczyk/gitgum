@@ -2,42 +2,68 @@ package commands
 
 import (
 	"fmt"
+	"math"
+	"strconv"
 	"time"
 
 	"github.com/gdamore/tcell/v2"
 	"github.com/lczyk/gitgum/src/litescreen"
 )
 
-// followFrame renders the shared chrome for --follow modes: a dim
+// watchInterval is the pause between two redraws of a --watch view.
+type watchInterval time.Duration
+
+// minWatchInterval is the fastest a watch redraws. Every redraw spawns git,
+// and nothing on screen is worth reading faster than this.
+const minWatchInterval = time.Second
+
+// UnmarshalFlag reads the flag's value: a bare number of seconds ("2", "0.5")
+// or a go duration ("500ms", "3s"). Anything under the minimum is raised to
+// it rather than refused.
+func (w *watchInterval) UnmarshalFlag(value string) error {
+	var d time.Duration
+	if secs, err := strconv.ParseFloat(value, 64); err == nil {
+		if math.IsNaN(secs) || math.IsInf(secs, 0) {
+			return fmt.Errorf("%q is not an interval", value)
+		}
+		d = time.Duration(secs * float64(time.Second))
+	} else if d, err = time.ParseDuration(value); err != nil {
+		return fmt.Errorf("want seconds or a duration like 500ms, got %q", value)
+	}
+	*w = watchInterval(max(d, minWatchInterval))
+	return nil
+}
+
+// watchFrame renders the shared chrome for --watch modes: a dim
 // `last update: ...` header on row 0, an optional caller-supplied extra
-// row (used by `gg diff --follow` for its mode-tab strip), and a body
+// row (used by `gg diff --watch` for its mode-tab strip), and a body
 // region that scrolls / tails / shows errors and paints the right-edge
 // truncation indicator.
 //
-// One frame instance is created per runFollow and reused across redraws;
+// One frame instance is created per runWatch and reused across redraws;
 // it holds the lastMaxOffset needed for tail-resume so callers don't
 // have to thread that state themselves.
-type followFrame struct {
+type watchFrame struct {
 	scr           *litescreen.Screen
 	w, h          int
 	headerRows    int
 	lastMaxOffset int
 }
 
-func newFollowFrame(scr *litescreen.Screen) *followFrame {
-	return &followFrame{scr: scr}
+func newWatchFrame(scr *litescreen.Screen) *watchFrame {
+	return &watchFrame{scr: scr}
 }
 
 // Begin starts a fresh redraw: re-reads the screen size and clears the
 // surface. Call at the top of every redraw.
-func (f *followFrame) Begin() {
+func (f *watchFrame) Begin() {
 	f.w, f.h = f.scr.Size()
 	f.scr.Clear()
 	f.headerRows = 0
 }
 
 // End flushes the redraw to the terminal.
-func (f *followFrame) End() {
+func (f *watchFrame) End() {
 	f.scr.Show()
 }
 
@@ -46,10 +72,10 @@ func (f *followFrame) End() {
 // intervalText is the part between `--` and the key-hint parens, e.g.
 // `2.0s` or `interval 2.0s`. Bumps the header-rows counter so Body
 // knows where to start.
-func (f *followFrame) Header(interval float64, intervalLabel, keyHints string) {
+func (f *watchFrame) Header(interval watchInterval, intervalLabel, keyHints string) {
 	dim := tcell.StyleDefault.Dim(true)
 	ts := time.Now().Format("15:04:05")
-	prefix := fmt.Sprintf("%.1fs", interval)
+	prefix := fmt.Sprintf("%.1fs", time.Duration(interval).Seconds())
 	if intervalLabel != "" {
 		prefix = intervalLabel + " " + prefix
 	}
@@ -61,7 +87,7 @@ func (f *followFrame) Header(interval float64, intervalLabel, keyHints string) {
 // ExtraRow lets the caller paint an additional top row (mode-specific
 // chrome -- e.g. diff's tab strip). The callback receives the row index
 // it should paint at. Bumps the header-rows counter.
-func (f *followFrame) ExtraRow(paint func(y int)) {
+func (f *watchFrame) ExtraRow(paint func(y int)) {
 	paint(f.headerRows)
 	f.headerRows++
 }
@@ -71,7 +97,7 @@ func (f *followFrame) ExtraRow(paint func(y int)) {
 // mode (clamping scrollOffset to the bottom, auto-resuming tail when
 // the user scrolls back past the previous bottom), and the right-edge
 // truncation indicator. Mutates *scrollOffset and *tailMode in place.
-func (f *followFrame) Body(lines []string, scrollOffset *int, tailMode *bool, cachedErr error) {
+func (f *watchFrame) Body(lines []string, scrollOffset *int, tailMode *bool, cachedErr error) {
 	bodyTop := f.headerRows
 	visible := max(f.h-bodyTop, 0)
 

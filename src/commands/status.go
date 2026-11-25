@@ -15,22 +15,22 @@ import (
 
 type StatusCommand struct {
 	cmdIO
-	All    bool     `long:"all" short:"a" description:"render every section, same as the 'all' section list"`
-	Flat   bool     `long:"flat" description:"show changes as flat porcelain list instead of tree"`
-	Follow *float64 `long:"follow" short:"f" optional:"yes" optional-value:"2" description:"follow mode: refresh every N seconds (default 2, min 1). never fetches."`
-	Args   struct {
+	All   bool           `long:"all" short:"a" description:"render every section, same as the 'all' section list"`
+	Flat  bool           `long:"flat" description:"show changes as flat porcelain list instead of tree"`
+	Watch *watchInterval `long:"watch" short:"w" optional:"yes" optional-value:"2" value-name:"INTERVAL" description:"watch mode: redraw every INTERVAL, attached as -w5 or --watch=500ms (default 2s, min 1s). never fetches."`
+	Args  struct {
 		Sections *string `positional-arg-name:"SECTIONS" description:"comma-separated list of sections to render: all (a), branch (b), changes (c), head (h), remote (r), worktree (w). default: changes,head"`
 	} `positional-args:"yes"`
 
 	// sections is resolved from the positional argument in Execute.
 	sections []statusSection
 	// reads is the git output the sections of one render pass share.
-	// renderSections replaces it every pass, so --follow still re-reads the
+	// renderSections replaces it every pass, so --watch still re-reads the
 	// working tree on every tick.
 	reads *statusReads
 	// width is the column count section rules are padded to. Zero means
 	// "measure os.Stdout", which is only right when that is where the output
-	// lands: --follow renders into a buffer it then paints onto a litescreen
+	// lands: --watch renders into a buffer it then paints onto a litescreen
 	// of its own, usually shorter, size, so it sets this instead.
 	width int
 }
@@ -74,10 +74,10 @@ func (s *StatusCommand) Execute(args []string) error {
 	if s.sections, err = parseSections(spec); err != nil {
 		return err
 	}
-	if s.Follow == nil {
+	if s.Watch == nil {
 		return s.renderSections(s.out(), s.sections)
 	}
-	return s.runFollow()
+	return s.runWatch()
 }
 
 // statusHeader renders a section rule padded out to width columns; a
@@ -101,14 +101,11 @@ func stdoutWidth() int {
 	return w
 }
 
-func (s *StatusCommand) runFollow() error {
+func (s *StatusCommand) runWatch() error {
 	if !stdoutIsTTY() {
-		return errors.New("--follow requires a tty")
+		return errors.New("--watch requires a tty")
 	}
-	interval := *s.Follow
-	if interval < 1.0 {
-		interval = 1.0
-	}
+	interval := *s.Watch
 
 	scr, err := litescreen.New(0)
 	if err != nil {
@@ -124,7 +121,7 @@ func (s *StatusCommand) runFollow() error {
 	go scr.ChannelEvents(events, quit)
 	defer close(quit)
 
-	tick := time.NewTicker(time.Duration(interval * float64(time.Second)))
+	tick := time.NewTicker(time.Duration(interval))
 	defer tick.Stop()
 
 	var (
@@ -150,7 +147,7 @@ func (s *StatusCommand) runFollow() error {
 		}
 	}
 
-	frame := newFollowFrame(scr)
+	frame := newWatchFrame(scr)
 	redraw := func() {
 		frame.Begin()
 		frame.Header(interval, "interval", "j/k g/G scroll, q exit")
@@ -171,7 +168,7 @@ func (s *StatusCommand) runFollow() error {
 				redraw()
 			case *tcell.EventKey:
 				_, h := scr.Size()
-				if !handleFollowKey(ev, &scrollOffset, &tailMode, h) {
+				if !handleWatchKey(ev, &scrollOffset, &tailMode, h) {
 					return nil
 				}
 				redraw()

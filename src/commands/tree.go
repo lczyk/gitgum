@@ -4,123 +4,68 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"io"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/gdamore/tcell/v2"
-	"github.com/lczyk/gitgum/internal/git"
 	"github.com/lczyk/gitgum/src/litescreen"
 	"github.com/lczyk/gitgum/src/litescreen/ansi"
 )
 
 type TreeCommand struct {
 	cmdIO
-	Since       string   `long:"since" default:"2w" description:"limit history. shorthand: '2w', '10d', '1h' (units: s/m/h/d/w/y). ISO date: '2024-01-01'. bare integer: tree depth (last N commits). empty: show all."`
-	All         bool     `long:"all" short:"a" description:"show full history (alias for --since=)"`
-	Reverse     bool     `long:"reverse" short:"r" description:"newest-first output (useful in follow mode)"`
-	NoHeadFloat bool     `long:"no-head-float" description:"don't float the checked-out commit (HEAD) to the bottom"`
-	Follow      *float64 `long:"follow" short:"f" optional:"yes" optional-value:"2" description:"follow mode: refresh every N seconds (default 2, min 1)"`
+	Count       commitCount    `short:"n" long:"max-count" value-name:"N" description:"show the newest N commits across all branches, -1 for all (default 20)"`
+	Reverse     bool           `long:"reverse" short:"r" description:"newest-first output (useful in watch mode)"`
+	NoHeadFloat bool           `long:"no-head-float" description:"don't float the checked-out commit (HEAD) to the bottom"`
+	Watch       *watchInterval `long:"watch" short:"w" optional:"yes" optional-value:"2" value-name:"INTERVAL" description:"watch mode: redraw every INTERVAL, attached as -w5 or --watch=500ms (default 2s, min 1s)"`
 }
 
-var (
-	shorthandRe = regexp.MustCompile(`^(\d+)([smhdwy])$`)
-	isoDateRe   = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}(:\d{2})?)?$`)
-)
+// commitCount is the value of -n: how many commits to show, or -1 for all.
+// The zero value is an unset flag.
+type commitCount int
 
-var sinceDurations = map[string]time.Duration{
-	"s": time.Second,
-	"m": time.Minute,
-	"h": time.Hour,
-	"d": 24 * time.Hour,
-	"w": 7 * 24 * time.Hour,
-	"y": 365 * 24 * time.Hour,
+// defaultTreeCount is how many commits a tree shows when -n is not given:
+// about a screenful, so the checked-out commit stays in view.
+const defaultTreeCount = 20
+
+// UnmarshalFlag refuses what -n cannot mean, so a bad count is a usage error
+// like any other malformed flag.
+func (c *commitCount) UnmarshalFlag(value string) error {
+	n, err := strconv.Atoi(value)
+	if err != nil || n == 0 || n < -1 {
+		return fmt.Errorf("want a number of commits, or -1 for all, got %q", value)
+	}
+	*c = commitCount(n)
+	return nil
 }
 
-// parseSinceArg interprets the --since value. Returns (duration, sinceArg,
-// maxCount, err). For shorthands (2w, 10d, etc.) duration is non-zero and
-// sinceArg is empty -- the caller resolves the duration relative to the newest
-// commit. For ISO dates sinceArg is set directly. For depth, maxCount is set.
-func parseSinceArg(s string) (time.Duration, string, int, error) {
-	if s == "" {
-		return 0, "", 0, nil
+// maxCount is the commit limit to hand git, where 0 means none.
+func (t *TreeCommand) maxCount() int {
+	switch {
+	case t.Count == 0:
+		return defaultTreeCount
+	case t.Count < 0:
+		return 0
 	}
-	if n, err := strconv.Atoi(s); err == nil {
-		if n <= 0 {
-			return 0, "", 0, fmt.Errorf("--since=%q: depth must be a positive integer", s)
-		}
-		return 0, "", n, nil
-	}
-	if m := shorthandRe.FindStringSubmatch(s); m != nil {
-		n, _ := strconv.Atoi(m[1])
-		d := time.Duration(n) * sinceDurations[m[2]]
-		return d, "", 0, nil
-	}
-	if isoDateRe.MatchString(s) {
-		return 0, s, 0, nil
-	}
-	return 0, "", 0, fmt.Errorf("--since=%q: unrecognised form. use shorthand (2w, 10d, 1h; units s/m/h/d/w/y), ISO date (2024-01-01), bare integer (depth), or empty (all)", s)
-}
-
-// resolveSinceArg turns a parsed since into the final --since string for git.
-// For relative durations, it subtracts from the newest commit's timestamp
-// (across all branches) rather than from now.
-func resolveSinceArg(r git.Repo, dur time.Duration, sinceArg string) (string, error) {
-	if dur == 0 {
-		return sinceArg, nil
-	}
-	stdout, _, err := r.Run("log", "--all", "-1", "--format=%ct", "--date-order")
-	if err != nil {
-		return "", fmt.Errorf("finding newest commit: %w", err)
-	}
-	epochStr := strings.TrimSpace(stdout)
-	if epochStr == "" {
-		return "", nil
-	}
-	epoch, err := strconv.ParseInt(epochStr, 10, 64)
-	if err != nil {
-		return "", fmt.Errorf("parsing commit epoch: %w", err)
-	}
-	// Keep the zone suffix. git reads a zoneless date as local time.
-	cutoff := time.Unix(epoch, 0).Add(-dur)
-	return cutoff.UTC().Format(time.RFC3339), nil
+	return int(t.Count)
 }
 
 func (t *TreeCommand) Execute(args []string) error {
 	if err := t.repo().CheckInRepo(); err != nil {
 		return err
 	}
-	if t.All {
-		t.Since = "" // --all wins over any --since
+	if t.Watch == nil {
+		return t.renderNative(t.out(), t.maxCount())
 	}
-	dur, sinceArg, maxCount, err := parseSinceArg(t.Since)
-	if err != nil {
-		return err
-	}
-	sinceArg, err = resolveSinceArg(t.repo(), dur, sinceArg)
-	if err != nil {
-		return err
-	}
-	if t.Follow == nil {
-		return t.renderOnce(t.out(), sinceArg, maxCount)
-	}
-	return t.runFollow(sinceArg, maxCount)
+	return t.runWatch(t.maxCount())
 }
 
-func (t *TreeCommand) renderOnce(w io.Writer, sinceArg string, maxCount int) error {
-	return t.renderNative(w, sinceArg, maxCount)
-}
-
-func (t *TreeCommand) runFollow(sinceArg string, maxCount int) error {
+func (t *TreeCommand) runWatch(maxCount int) error {
 	if !stdoutIsTTY() {
-		return errors.New("--follow requires a tty")
+		return errors.New("--watch requires a tty")
 	}
-	interval := *t.Follow
-	if interval < 1.0 {
-		interval = 1.0
-	}
+	interval := *t.Watch
 
 	scr, err := litescreen.New(0)
 	if err != nil {
@@ -136,7 +81,7 @@ func (t *TreeCommand) runFollow(sinceArg string, maxCount int) error {
 	go scr.ChannelEvents(events, quit)
 	defer close(quit)
 
-	tick := time.NewTicker(time.Duration(interval * float64(time.Second)))
+	tick := time.NewTicker(time.Duration(interval))
 	defer tick.Stop()
 
 	const fullRefreshEvery = 60 * time.Second
@@ -155,7 +100,7 @@ func (t *TreeCommand) runFollow(sinceArg string, maxCount int) error {
 		stale := time.Since(cachedAt) > fullRefreshEvery
 		if forceRender || stale || refsErr != nil || refs != cachedRefs {
 			var treeBuf bytes.Buffer
-			cachedErr = t.renderOnce(&treeBuf, sinceArg, maxCount)
+			cachedErr = t.renderNative(&treeBuf, maxCount)
 			body := strings.Trim(treeBuf.String(), "\n")
 			if body == "" {
 				cachedLines = nil
@@ -168,7 +113,7 @@ func (t *TreeCommand) runFollow(sinceArg string, maxCount int) error {
 		}
 	}
 
-	frame := newFollowFrame(scr)
+	frame := newWatchFrame(scr)
 	redraw := func() {
 		frame.Begin()
 		frame.Header(interval, "interval", "j/k g/G scroll, q exit")
@@ -189,7 +134,7 @@ func (t *TreeCommand) runFollow(sinceArg string, maxCount int) error {
 				redraw()
 			case *tcell.EventKey:
 				_, h := scr.Size()
-				if !handleFollowKey(ev, &scrollOffset, &tailMode, h) {
+				if !handleWatchKey(ev, &scrollOffset, &tailMode, h) {
 					return nil
 				}
 				redraw()
@@ -198,17 +143,17 @@ func (t *TreeCommand) runFollow(sinceArg string, maxCount int) error {
 	}
 }
 
-// startsAtTail reports whether the follow view opens pinned to its last rows.
+// startsAtTail reports whether the watch view opens pinned to its last rows.
 // It opens on the newest commits either way: those are the last rows by
 // default and the first ones under --reverse.
 func (t *TreeCommand) startsAtTail() bool {
 	return !t.Reverse
 }
 
-// handleFollowKey applies a key event to the follow-mode scroll state.
+// handleWatchKey applies a key event to the watch-mode scroll state.
 // Returns false when the key requests exit. screenH is the current screen
 // height; used for page-size math.
-func handleFollowKey(ev *tcell.EventKey, scrollOffset *int, tailMode *bool, screenH int) bool {
+func handleWatchKey(ev *tcell.EventKey, scrollOffset *int, tailMode *bool, screenH int) bool {
 	page := max(screenH-2, 1) // leave one line of context on page nav
 	switch {
 	case ev.Key() == tcell.KeyCtrlC, ev.Key() == tcell.KeyEscape, ev.Rune() == 'q':
@@ -251,7 +196,7 @@ func writePlain(scr *litescreen.Screen, x0, y int, s string, style tcell.Style, 
 }
 
 // drawTruncIndicator paints a yellow `>` at (w-1, row) if any line in lines
-// would exceed w display columns. Shared by --follow renderers (status,
+// would exceed w display columns. Shared by --watch renderers (status,
 // tree, diff) so users can see when content has been clipped at the right
 // edge. Width approximation: ansi.Strip + rune count.
 func drawTruncIndicator(scr *litescreen.Screen, row int, lines []string, w, h int) {
@@ -280,16 +225,9 @@ func writeAnsi(scr *litescreen.Screen, x0, y0 int, s string, base tcell.Style, w
 	ansi.WriteToScreen(set, x0, y0, s, base)
 }
 
-// snapshotRefs returns a cheap fingerprint of all refs + HEAD. Used to skip
-// the expensive `git log --graph` shell-out when the repo hasn't changed.
+// snapshotRefs returns a cheap fingerprint of all refs + HEAD, in one git
+// call. Used to skip the full re-render when the repo hasn't changed.
 func (t *TreeCommand) snapshotRefs() (string, error) {
-	refs, _, err := t.repo().Run("for-each-ref", "--format=%(objectname) %(refname)")
-	if err != nil {
-		return "", err
-	}
-	head, _, err := t.repo().Run("rev-parse", "HEAD")
-	if err != nil {
-		return refs, err
-	}
-	return refs + "\n" + head, nil
+	out, _, err := t.repo().Run("show-ref", "--head")
+	return out, err
 }

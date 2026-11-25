@@ -2,11 +2,11 @@ package commands
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"os/exec"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/gdamore/tcell/v2"
 	"github.com/lczyk/assert"
@@ -15,49 +15,7 @@ import (
 	"github.com/lczyk/gitgum/internal/testutil/temp_repo"
 )
 
-func TestParseSinceArg(t *testing.T) {
-	cases := map[string]struct {
-		in       string
-		wantDur  time.Duration
-		wantDate string
-		wantN    int
-		wantErr  bool
-	}{
-		"empty":       {"", 0, "", 0, false},
-		"shorthand w": {"2w", 2 * 7 * 24 * time.Hour, "", 0, false},
-		"shorthand d": {"10d", 10 * 24 * time.Hour, "", 0, false},
-		"shorthand h": {"1h", time.Hour, "", 0, false},
-		"shorthand m": {"30m", 30 * time.Minute, "", 0, false},
-		"shorthand s": {"45s", 45 * time.Second, "", 0, false},
-		"shorthand y": {"3y", 3 * 365 * 24 * time.Hour, "", 0, false},
-		"iso date":    {"2024-01-01", 0, "2024-01-01", 0, false},
-		"iso datetime": {
-			"2024-01-01T12:00:00", 0, "2024-01-01T12:00:00", 0, false,
-		},
-		"depth":            {"4", 0, "", 4, false},
-		"zero depth":       {"0", 0, "", 0, true},
-		"negative depth":   {"-1", 0, "", 0, true},
-		"unknown unit":     {"2x", 0, "", 0, true},
-		"junk":             {"yesterday", 0, "", 0, true},
-		"two weeks ago":    {"2 weeks ago", 0, "", 0, true},
-		"approxidate fail": {"2.weeks.ago", 0, "", 0, true},
-	}
-	for name, tc := range cases {
-		t.Run(name, func(t *testing.T) {
-			gotDur, gotDate, gotN, err := parseSinceArg(tc.in)
-			if tc.wantErr {
-				assert.That(t, err != nil, "expected error for %q", tc.in)
-				return
-			}
-			require.NoError(t, err)
-			assert.Equal(t, gotDur, tc.wantDur)
-			assert.Equal(t, gotDate, tc.wantDate)
-			assert.Equal(t, gotN, tc.wantN)
-		})
-	}
-}
-
-func TestHandleFollowKey(t *testing.T) {
+func TestHandleWatchKey(t *testing.T) {
 	const screenH = 24 // page = 22
 
 	type expected struct {
@@ -130,7 +88,7 @@ func TestHandleFollowKey(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			off := tc.startOff
 			tail := tc.startTail
-			alive := handleFollowKey(tc.ev, &off, &tail, screenH)
+			alive := handleWatchKey(tc.ev, &off, &tail, screenH)
 			assert.Equal(t, off, tc.want.offset)
 			assert.Equal(t, tail, tc.want.tailMode)
 			assert.Equal(t, alive, tc.want.alive)
@@ -175,10 +133,10 @@ func TestSnapshotRefs(t *testing.T) {
 
 // page-size clamp: tiny screens fall back to page=1 so PgDn / PgUp don't
 // stall on weird geometries.
-func TestHandleFollowKey_TinyScreen(t *testing.T) {
+func TestHandleWatchKey_TinyScreen(t *testing.T) {
 	off := 0
 	tail := false
-	handleFollowKey(tcell.NewEventKey(tcell.KeyPgDn, 0, tcell.ModNone), &off, &tail, 1)
+	handleWatchKey(tcell.NewEventKey(tcell.KeyPgDn, 0, tcell.ModNone), &off, &tail, 1)
 	assert.Equal(t, off, 1) // page clamped to 1
 }
 
@@ -192,7 +150,7 @@ func TestTreeCommand_Execute(t *testing.T) {
 	temp_repo.CreateCommit(t, dir, "c.txt", "c\n", "chore: Add C on main")
 	repo := git.Repo{Dir: dir}
 
-	t.Run("empty since shows full history across all branches", func(t *testing.T) {
+	t.Run("shows every branch", func(t *testing.T) {
 		t.Parallel()
 		var buf bytes.Buffer
 		cmd := &TreeCommand{cmdIO: cmdIO{Out: &buf, Repo: repo}}
@@ -200,12 +158,9 @@ func TestTreeCommand_Execute(t *testing.T) {
 		require.NoError(t, err)
 
 		out := buf.String()
-		assert.ContainsString(t, out, "*", "should contain graph node markers")
 		assert.ContainsString(t, out, "chore: Add A")
-		assert.ContainsString(t, out, "chore: Add B on feature")
-		assert.ContainsString(t, out, "chore: Add C on main")
-		assert.ContainsString(t, out, "main")
-		assert.ContainsString(t, out, "feature")
+		assert.ContainsString(t, out, "(feature) chore: Add B on feature")
+		assert.ContainsString(t, out, "(HEAD -> main) chore: Add C on main")
 	})
 
 	t.Run("default order: oldest at top, newest at bottom", func(t *testing.T) {
@@ -223,46 +178,6 @@ func TestTreeCommand_Execute(t *testing.T) {
 		assert.That(t, idxInitial < idxA, "initial commit should come before Add A (oldest first)")
 		assert.That(t, idxA < idxC, "Add A should come before Add C on main (newest last)")
 	})
-
-	t.Run("ancient since shows full history", func(t *testing.T) {
-		t.Parallel()
-		var buf bytes.Buffer
-		cmd := &TreeCommand{cmdIO: cmdIO{Out: &buf, Repo: repo}, Since: "2000-01-01"}
-		err := cmd.Execute(nil)
-		require.NoError(t, err)
-
-		out := buf.String()
-		assert.ContainsString(t, out, "chore: Add A")
-		assert.ContainsString(t, out, "chore: Add B on feature")
-		assert.ContainsString(t, out, "chore: Add C on main")
-	})
-
-	t.Run("future iso since keeps only HEAD via head-float", func(t *testing.T) {
-		t.Parallel()
-		var buf bytes.Buffer
-		cmd := &TreeCommand{cmdIO: cmdIO{Out: &buf, Repo: repo}, Since: "2099-01-01"}
-		err := cmd.Execute(nil)
-		require.NoError(t, err)
-
-		out := strings.TrimSpace(buf.String())
-		// Head-float always keeps the checked-out commit in view, even when the
-		// --since window would otherwise filter everything out. HEAD here is the
-		// main tip ("Add C on main"); the rest stay hidden.
-		assert.ContainsString(t, out, "chore: Add C on main")
-		assert.That(t, !strings.Contains(out, "chore: Add A"), "non-HEAD commits stay filtered")
-		assert.That(t, !strings.Contains(out, "chore: Add B on feature"), "non-HEAD commits stay filtered")
-	})
-
-	t.Run("future iso since with --no-head-float shows nothing", func(t *testing.T) {
-		t.Parallel()
-		var buf bytes.Buffer
-		cmd := &TreeCommand{cmdIO: cmdIO{Out: &buf, Repo: repo}, Since: "2099-01-01", NoHeadFloat: true}
-		err := cmd.Execute(nil)
-		require.NoError(t, err)
-
-		out := strings.TrimSpace(buf.String())
-		assert.Equal(t, out, "")
-	})
 }
 
 func backdatedCommit(t testing.TB, dir, msg, date string) {
@@ -274,69 +189,88 @@ func backdatedCommit(t testing.TB, dir, msg, date string) {
 	require.NoError(t, err, "git commit failed: ", string(out))
 }
 
-func TestTreeCommand_SinceRelativeToNewestCommit(t *testing.T) {
+// countRepo has 24 commits on main, one a day, and a side branch whose two
+// commits are dated between main's last three -- so "the newest N" has to be
+// picked by date across branches, not along the checked-out one.
+func countRepo(t *testing.T) git.Repo {
+	t.Helper()
 	dir := temp_repo.NewRepo(t)
-	// Backdated to 2020: a wall-clock-relative "2w" would show none of this.
-	// The window hangs off the newest commit on any branch, not off HEAD --
-	// "side" runs three weeks ahead of the checked-out tip, which leaves
-	// HEAD's own commit outside a 2w window.
-	backdatedCommit(t, dir, "chore: head", "2020-06-01T12:00:00+0000")
-	temp_repo.RunGit(t, dir, "checkout", "-b", "side")
-	backdatedCommit(t, dir, "chore: side old", "2020-06-15T12:00:00+0000")
-	backdatedCommit(t, dir, "chore: side new", "2020-06-22T12:00:00+0000")
-	temp_repo.RunGit(t, dir, "checkout", "main")
-
-	lines := treeLines(t, &TreeCommand{cmdIO: cmdIO{Repo: git.Repo{Dir: dir}}, Since: "2w", NoHeadFloat: true})
-	assert.EqualArrays(t, lines, []string{
-		"* chore: side old",
-		"* (side) chore: side new",
-	})
-}
-
-// --all is spelled as an alias for an empty --since, so it has to beat the
-// flag's "2w" default rather than be narrowed by it.
-func TestTreeCommand_AllOverridesSince(t *testing.T) {
-	dir := temp_repo.NewRepo(t)
-	backdatedCommit(t, dir, "chore: ancient", "2019-01-01T12:00:00+0000")
-	backdatedCommit(t, dir, "chore: recent", "2020-06-20T12:00:00+0000")
-	repo := git.Repo{Dir: dir}
-
-	windowed := treeLines(t, &TreeCommand{cmdIO: cmdIO{Repo: repo}, Since: "2w", NoHeadFloat: true})
-	assert.EqualArrays(t, windowed, []string{"* (HEAD -> main) chore: recent"})
-
-	all := treeLines(t, &TreeCommand{cmdIO: cmdIO{Repo: repo}, Since: "2w", All: true, NoHeadFloat: true})
-	assert.EqualArrays(t, all, []string{
-		"* chore: init",
-		"* chore: ancient",
-		"* (HEAD -> main) chore: recent",
-	})
-}
-
-// A shorthand --since is an absolute cutoff measured back from the newest
-// commit, so the zone the process runs in must not move it. West of utc a
-// zoneless cutoff lands after the newest commit and hides everything; east of
-// it the window grows by the offset.
-func TestTreeCommand_SinceShorthandIgnoresLocalZone(t *testing.T) {
-	for _, zone := range []string{"UTC", "America/Los_Angeles", "Asia/Tokyo"} {
-		t.Run(zone, func(t *testing.T) {
-			t.Setenv("TZ", zone)
-			dir := temp_repo.NewRepo(t)
-			backdatedCommit(t, dir, "chore: outside", "2020-06-20T05:00:00+0000")
-			backdatedCommit(t, dir, "chore: inside", "2020-06-20T10:00:00+0000")
-			backdatedCommit(t, dir, "chore: newest", "2020-06-20T12:00:00+0000")
-
-			var buf bytes.Buffer
-			// No head-float: it would splice the newest commit back in and
-			// mask an empty window.
-			cmd := &TreeCommand{cmdIO: cmdIO{Out: &buf, Repo: git.Repo{Dir: dir}}, Since: "3h", NoHeadFloat: true}
-			require.NoError(t, cmd.Execute(nil))
-
-			out := buf.String()
-			assert.ContainsString(t, out, "chore: newest")
-			assert.ContainsString(t, out, "chore: inside")
-			assert.That(t, !strings.Contains(out, "chore: outside"), "7h before the newest commit is outside a 3h window, got:\n%s", out)
-		})
+	for day := 1; day <= 22; day++ {
+		backdatedCommit(t, dir, fmt.Sprintf("chore: main %02d", day), fmt.Sprintf("2020-06-%02dT12:00:00+0000", day))
 	}
+	temp_repo.RunGit(t, dir, "checkout", "-b", "side")
+	backdatedCommit(t, dir, "chore: side 1", "2020-06-23T06:00:00+0000")
+	backdatedCommit(t, dir, "chore: side 2", "2020-06-24T06:00:00+0000")
+	temp_repo.RunGit(t, dir, "checkout", "main")
+	backdatedCommit(t, dir, "chore: main 23", "2020-06-23T12:00:00+0000")
+	backdatedCommit(t, dir, "chore: main 24", "2020-06-24T12:00:00+0000")
+	return git.Repo{Dir: dir}
+}
+
+// nodeSubjects returns the subject of every commit row, top to bottom, with
+// graph glyphs and decorations dropped.
+func nodeSubjects(lines []string) []string {
+	var out []string
+	for _, l := range lines {
+		_, label, ok := strings.Cut(l, "* ")
+		if !ok {
+			continue
+		}
+		label = strings.TrimLeft(label, "| ")
+		if _, rest, ok := strings.Cut(label, ") "); ok && strings.HasPrefix(label, "(") {
+			label = rest
+		}
+		out = append(out, label)
+	}
+	return out
+}
+
+func TestTreeCommand_Count(t *testing.T) {
+	repo := countRepo(t) // 27 commits with the init commit
+	run := func(t *testing.T, n commitCount) []string {
+		t.Helper()
+		return nodeSubjects(treeLines(t, &TreeCommand{cmdIO: cmdIO{Repo: repo}, Count: n}))
+	}
+
+	t.Run("unset shows the newest 20", func(t *testing.T) {
+		got := run(t, 0)
+		require.Equal(t, len(got), 20)
+		// 4 commits are newer than main 22, so 16 more reach back to main 07.
+		assert.Equal(t, got[0], "chore: main 07")
+		assert.Equal(t, got[len(got)-1], "chore: main 24")
+	})
+
+	t.Run("newest N are picked by date across branches", func(t *testing.T) {
+		assert.EqualArrays(t, run(t, 3), []string{"chore: side 2", "chore: main 23", "chore: main 24"})
+	})
+
+	t.Run("-1 shows everything", func(t *testing.T) {
+		got := run(t, -1)
+		require.Equal(t, len(got), 27)
+		assert.Equal(t, got[0], "chore: init")
+	})
+
+	t.Run("more than there is shows everything", func(t *testing.T) {
+		assert.Equal(t, len(run(t, 500)), 27)
+	})
+}
+
+// The window is cut so that a commit in it has all its children in it too.
+// Here the parent is dated after one of its children, so going purely by date
+// would show it in that child's place.
+func TestTreeCommand_CountKeepsChildrenWithParents(t *testing.T) {
+	dir := temp_repo.NewRepo(t)
+	backdatedCommit(t, dir, "chore: parent", "2020-06-10T12:00:00+0000")
+	temp_repo.RunGit(t, dir, "checkout", "-b", "late")
+	backdatedCommit(t, dir, "chore: child dated before its parent", "2020-06-05T12:00:00+0000")
+	temp_repo.RunGit(t, dir, "checkout", "main")
+	backdatedCommit(t, dir, "chore: newest child", "2020-06-11T12:00:00+0000")
+
+	lines := treeLines(t, &TreeCommand{cmdIO: cmdIO{Repo: git.Repo{Dir: dir}}, Count: 2, NoHeadFloat: true})
+	assert.EqualArrays(t, nodeSubjects(lines), []string{
+		"chore: child dated before its parent",
+		"chore: newest child",
+	})
 }
 
 func TestTreeCommand_Reverse(t *testing.T) {

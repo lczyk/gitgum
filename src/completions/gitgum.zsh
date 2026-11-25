@@ -62,16 +62,17 @@ _gitgum() {
                     ;;
                 tree|t)
                     _arguments \
-                        '--since[Limit to commits since <expr> (empty for all history)]:since:' \
-                        '(-a --all)'{-a,--all}'[Show the full history]' \
-                        '(-f --follow)'{-f,--follow}'[Follow mode: refresh every N seconds]' \
+                        '(-n --max-count)'{-n,--max-count}'[Show the newest N commits, -1 for all (default 20)]:count:' \
+                        '(-r --reverse)'{-r,--reverse}'[Newest-first output]' \
+                        "--no-head-float[Don't float the checked-out commit to the bottom]" \
+                        '(-w --watch)'{-w,--watch}'[Watch mode: redraw every INTERVAL (default 2s)]' \
                         '(-h --help)'{-h,--help}'[Show help]' \
                         && ret=0
                     ;;
                 diff)
                     _arguments \
                         '(-m --mode)'{-m,--mode}'[Lock to a diff level: work, index, untracked, head]:mode:(work index untracked head)' \
-                        '(-f --follow)'{-f,--follow}'[Follow mode: refresh every N seconds]' \
+                        '(-w --watch)'{-w,--watch}'[Watch mode: redraw every INTERVAL (default 2s)]' \
                         '(-h --help)'{-h,--help}'[Show help]' \
                         && ret=0
                     ;;
@@ -80,7 +81,7 @@ _gitgum() {
                         '1:sections:(all branch remote worktree changes head)' \
                         '(-a --all)'{-a,--all}'[Render every section]' \
                         '--flat[Flat porcelain list instead of tree]' \
-                        '(-f --follow)'{-f,--follow}'[Follow mode: refresh every N seconds]' \
+                        '(-w --watch)'{-w,--watch}'[Watch mode: redraw every INTERVAL (default 2s)]' \
                         '(-h --help)'{-h,--help}'[Show help]' \
                         && ret=0
                     ;;

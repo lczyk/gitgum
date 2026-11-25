@@ -206,18 +206,18 @@ func TestDiffCommand_RejectsArgs(t *testing.T) {
 	assert.That(t, err != nil, "expected error for positional args")
 }
 
-func TestDiffCommand_FollowRequiresTTY(t *testing.T) {
+func TestDiffCommand_WatchRequiresTTY(t *testing.T) {
 	t.Parallel()
 	dir := temp_repo.NewRepo(t)
 
-	interval := 2.0
+	interval := watchInterval(2 * time.Second)
 	cmd := &DiffCommand{
-		cmdIO:  cmdIO{Out: &strings.Builder{}, Repo: git.Repo{Dir: dir}},
-		Follow: &interval,
+		cmdIO: cmdIO{Out: &strings.Builder{}, Repo: git.Repo{Dir: dir}},
+		Watch: &interval,
 	}
 	err := cmd.Execute(nil)
 
-	assert.Error(t, err, assert.AnyError, "follow without tty should error")
+	assert.Error(t, err, assert.AnyError, "watch without tty should error")
 	assert.ContainsString(t, err.Error(), "tty")
 }
 

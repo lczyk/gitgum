@@ -39,13 +39,14 @@ complete -c __GITGUM_CMD__ -s v -l version -d 'Show version'
 complete -c __GITGUM_CMD__ -n '__fish_seen_subcommand_from clone' -l depth -d 'Create a shallow clone with the given history depth'
 
 # tree flags
-complete -c __GITGUM_CMD__ -n '__fish_seen_subcommand_from tree t' -l since -d 'Limit to commits since <expr> (empty for all history)'
-complete -c __GITGUM_CMD__ -n '__fish_seen_subcommand_from tree t' -s a -l all -d 'Show the full history'
-complete -c __GITGUM_CMD__ -n '__fish_seen_subcommand_from tree t' -s f -l follow -d 'Follow mode: refresh every N seconds'
+complete -c __GITGUM_CMD__ -n '__fish_seen_subcommand_from tree t' -s n -l max-count -x -d 'Show the newest N commits, -1 for all (default 20)'
+complete -c __GITGUM_CMD__ -n '__fish_seen_subcommand_from tree t' -s r -l reverse -d 'Newest-first output'
+complete -c __GITGUM_CMD__ -n '__fish_seen_subcommand_from tree t' -l no-head-float -d "Don't float the checked-out commit to the bottom"
+complete -c __GITGUM_CMD__ -n '__fish_seen_subcommand_from tree t' -s w -l watch -d 'Watch mode: redraw every INTERVAL (default 2s)'
 
 # diff flags
 complete -c __GITGUM_CMD__ -n '__fish_seen_subcommand_from diff' -s m -l mode -d 'Lock to a diff level: work, index, untracked, head'
-complete -c __GITGUM_CMD__ -n '__fish_seen_subcommand_from diff' -s f -l follow -d 'Follow mode: refresh every N seconds'
+complete -c __GITGUM_CMD__ -n '__fish_seen_subcommand_from diff' -s w -l watch -d 'Watch mode: redraw every INTERVAL (default 2s)'
 
 # completion <shell>
 complete -c __GITGUM_CMD__ -n '__fish_seen_subcommand_from completion' -f -a 'bash' -d 'Bourne Again SHell'
@@ -84,4 +85,4 @@ complete -c __GITGUM_CMD__ -n '__fish_seen_subcommand_from worktree-switch workt
 # status flags
 complete -c __GITGUM_CMD__ -n '__fish_seen_subcommand_from status s' -s a -l all -d 'Render every section'
 complete -c __GITGUM_CMD__ -n '__fish_seen_subcommand_from status s' -l flat -d 'Flat porcelain list instead of tree'
-complete -c __GITGUM_CMD__ -n '__fish_seen_subcommand_from status s' -s f -l follow -d 'Follow mode: refresh every N seconds (default 2)'
+complete -c __GITGUM_CMD__ -n '__fish_seen_subcommand_from status s' -s w -l watch -d 'Watch mode: redraw every INTERVAL (default 2s)'

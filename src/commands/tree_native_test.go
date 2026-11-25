@@ -123,14 +123,6 @@ func TestParseNativeCommits(t *testing.T) {
 	}
 }
 
-func TestNodeIDs(t *testing.T) {
-	// A hash in a parent field is not a node of the window. A root still has
-	// the separator space of "%H %P" after its hash.
-	raw := "aaa bbb\x001\x00a1\x00\x00s\n\nccc \x002\x00c1\x00\x00s\n"
-	assert.EqualArrays(t, nodeIDs(raw), []string{"aaa", "ccc"})
-	assert.Equal(t, len(nodeIDs("")), 0)
-}
-
 var shortHashRe = regexp.MustCompile(`[0-9a-f]{7,} `)
 
 // treeLines runs the tree command and returns its output lines with the
@@ -232,23 +224,23 @@ func TestTreeCommand_HeadFloat(t *testing.T) {
 	repo := headFloatRepo(t)
 
 	t.Run("checked-out commit sinks below newer tips", func(t *testing.T) {
-		lines := treeLines(t, &TreeCommand{cmdIO: cmdIO{Repo: repo}, All: true})
+		lines := treeLines(t, &TreeCommand{cmdIO: cmdIO{Repo: repo}, Count: -1})
 		assert.Equal(t, lastLabel(lines), "(HEAD -> old) chore: checked out")
 	})
 
 	t.Run("off: the newest tip takes the bottom row", func(t *testing.T) {
-		lines := treeLines(t, &TreeCommand{cmdIO: cmdIO{Repo: repo}, All: true, NoHeadFloat: true})
+		lines := treeLines(t, &TreeCommand{cmdIO: cmdIO{Repo: repo}, Count: -1, NoHeadFloat: true})
 		assert.Equal(t, lastLabel(lines), "(new) chore: newest")
 	})
 
 	t.Run("reverse puts it on top instead", func(t *testing.T) {
-		lines := treeLines(t, &TreeCommand{cmdIO: cmdIO{Repo: repo}, All: true, Reverse: true})
+		lines := treeLines(t, &TreeCommand{cmdIO: cmdIO{Repo: repo}, Count: -1, Reverse: true})
 		require.That(t, len(lines) > 0, "no output")
 		assert.Equal(t, lines[0], "* (HEAD -> old) chore: checked out")
 	})
 }
 
-// HEAD detached below the --since window: head-float splices it back in along
+// HEAD detached below the -n window: head-float splices it back in along
 // with the commits linking it to the window, so the graph stays connected.
 func TestTreeCommand_HeadFloatBridgesToWindow(t *testing.T) {
 	dir := temp_repo.NewRepo(t)
@@ -261,7 +253,7 @@ func TestTreeCommand_HeadFloatBridgesToWindow(t *testing.T) {
 	repo := git.Repo{Dir: dir}
 
 	t.Run("spliced", func(t *testing.T) {
-		lines := treeLines(t, &TreeCommand{cmdIO: cmdIO{Repo: repo}, Since: "3h"})
+		lines := treeLines(t, &TreeCommand{cmdIO: cmdIO{Repo: repo}, Count: 2})
 		assert.EqualArrays(t, lines, []string{
 			"* (HEAD, tag: anchor) chore: detached here",
 			"* chore: bridge",
@@ -271,7 +263,7 @@ func TestTreeCommand_HeadFloatBridgesToWindow(t *testing.T) {
 	})
 
 	t.Run("off: the window alone", func(t *testing.T) {
-		lines := treeLines(t, &TreeCommand{cmdIO: cmdIO{Repo: repo}, Since: "3h", NoHeadFloat: true})
+		lines := treeLines(t, &TreeCommand{cmdIO: cmdIO{Repo: repo}, Count: 2, NoHeadFloat: true})
 		assert.EqualArrays(t, lines, []string{
 			"* chore: in window",
 			"* (main) chore: tip",
