@@ -23,8 +23,6 @@ import (
 //     once we blank GIT_CONFIG_GLOBAL.
 //   - GIT_CONFIG_GLOBAL (2.32+) and for-each-ref --format='%(upstream:short)'
 //     (2.13+) sit below it.
-//
-// See meanderings/consistent-git-backend.prop.md.
 var minGitVersion = [3]int{2, 35, 2}
 
 // readPrelude is appended to argv before the user-supplied args for read
