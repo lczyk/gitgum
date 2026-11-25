@@ -153,7 +153,7 @@ A stopped operation is printed there too, including when the working tree is cle
     next  pick 0cfb447 chore: three
 ```
 
-Pass `--flat` for a porcelain list instead of the change tree. Pass `--follow` / `-f` (optional `=N` interval, default 2s, min 1) to refresh the selected sections in an alt-screen with `j/k g/G PgUp/PgDn` scroll and `q` to exit; no remote ops run in follow mode.
+Pass `--flat` for a porcelain list instead of the change tree. Pass `--watch` / `-w` to redraw the selected sections every 2s in an alt-screen with `j/k g/G PgUp/PgDn` scroll and `q` to exit; no remote ops run in watch mode. The interval can be attached, in seconds or as a duration (`-w5`, `-w=500ms`, `--watch=1m`), and is never shorter than 1s.
 
 ### `gitgum tree` (`gg t`)
 
@@ -163,20 +163,13 @@ git log --graph --oneline --all --decorate   # then reverse + flip diagonals
 ```
 The graph is laid out by the in-tree [`src/graph`](src/graph) library rather than by `git log --graph`, which is what makes the reversed order and the HEAD placement possible.
 
-Defaults to the last two weeks. `--since=<expr>` takes one of four forms:
+Shows the newest 20 commits, counted by date across all branches. `-n N` / `--max-count N` asks for another number and `-n -1` for the full history; the number can be attached (`-n100`, `-n=100`, `-n-1`).
 
-- shorthand `<N><unit>` -- `2w`, `10d`, `1h`; units `s`/`m`/`h`/`d`/`w`/`y` (note `m` is minutes, not months)
-- an ISO date -- `2024-01-01`, optionally with a time (`2024-01-01T09:30`)
-- a bare integer -- depth, i.e. the last N commits
-- empty -- the full history
-
-Prose dates that `git log --since` would accept (`yesterday`, `3 weeks ago`) are not supported. Relative durations are measured back from the newest commit in the repo, not from now, so a tree stays useful on a repo you haven't touched in a while. `--all` / `-a` is an alias for `--since=`.
-
-By default the checked-out commit (and anything descending from it) sinks to the bottom of the graph even when another branch has newer commits; `--no-head-float` turns that off and orders purely by date. `--reverse` / `-r` flips the whole graph to newest-first, which is mostly useful in follow mode. Pass `--follow` / `-f` (optional `=N` interval) for an auto-refreshing alt-screen view with `j/k g/G` scroll.
+By default the checked-out commit (and anything descending from it) sinks to the bottom of the graph even when another branch has newer commits. A checked-out commit older than the newest N is drawn anyway, along with the commits linking it to them. `--no-head-float` turns both off and orders purely by date. `--reverse` / `-r` flips the whole graph to newest-first, which is mostly useful in watch mode. Pass `--watch` / `-w` (optional attached interval, as for [`status`](#gitgum-status-gg-s)) for an auto-refreshing alt-screen view with `j/k g/G` scroll.
 
 ### `gitgum diff`
 
-Show the working-tree diff as a coloured diffstat -- one row per file with a bar in proportion, sized to your terminal -- not a full patch. With no `--mode` it auto-cascades work -> index -> untracked -> head and shows the first non-empty level, so `gg diff` surfaces whatever there is to look at. `--mode` / `-m` locks to one level: `work` (unstaged), `index` (staged), `untracked`, or `head` (last commit). Pass `--follow` / `-f` (optional `=N` interval) for an auto-refreshing alt-screen view where number keys and `tab` pick and pin which levels are shown.
+Show the working-tree diff as a coloured diffstat -- one row per file with a bar in proportion, sized to your terminal -- not a full patch. With no `--mode` it auto-cascades work -> index -> untracked -> head and shows the first non-empty level, so `gg diff` surfaces whatever there is to look at. `--mode` / `-m` locks to one level: `work` (unstaged), `index` (staged), `untracked`, or `head` (last commit). Pass `--watch` / `-w` (optional attached interval) for an auto-refreshing alt-screen view where number keys and `tab` pick and pin which levels are shown.
 
 ### `gitgum push`
 
