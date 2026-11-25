@@ -53,25 +53,9 @@ eval "$(gitgum completion zsh)"
 gitgum completion nu | save -f ~/.gitgum-completions.nu
 ```
 
-### The `cd` wrapper
+Commands can have a short alias: `gg b` is `gg branch`, `gg d` is `gg diff`, `gg p` is `gg push`, `gg s` is `gg status`, `gg sw` is `gg switch`, `gg t` is `gg tree`. Aliases are listed in `gg --help` next to their command, and the completions treat them like the full name. The scripts are generated from the command definitions, so they cannot lag behind a flag.
 
-[`worktree-switch`](#gitgum-worktree-switch-n-gg-w-gg-w-gg-w-) needs one more line. A child process can't `cd` its parent, so the binary only prints the path and a shell function named after the binary does the `cd`. `gg completion --cd <shell>` prints that function, and nothing else -- it is separate from the completions so sourcing them never redefines the command:
-
-```bash
-# Fish
-gg completion --cd fish | source
-
-# Bash / Zsh
-eval "$(gg completion --cd bash)"
-eval "$(gg completion --cd zsh)"
-
-# Nushell (save next to the completions, then `source` it from config.nu)
-gg completion --cd nu | save -f ~/.gitgum-cd.nu
-```
-
-Every other command passes straight through the function. Without it, `cd (gg w)` does the same by hand, and [`gg doctor`](#gitgum-doctor) reports the function as missing.
-
-Commands can have a one-letter alias: `gg b` is `gg branch`, `gg p` is `gg push`, `gg s` is `gg status`, `gg t` is `gg tree`, `gg w` is `gg worktree-switch` (as is `gg w+`, and `gg w-` is `gg worktree-switch-`). Aliases are listed in `gg --help` next to their command, and the completions treat them like the full name (nushell excepted: `gg s` runs, but only `gg status` completes its sections).
+Nushell checks a call against the completion signatures before running it, and its parser has no notion of a flag whose value is optional or attached. Under nushell write `-n 5` rather than `-n5`, and `-w5` rather than `--watch=5`.
 
 ## Commands
 
@@ -100,7 +84,7 @@ Add a remote to the current repo the way `gg clone` names one: after the forge u
 
 The remote is named after the user/org (`gg add-remote canonical/bonsai-rock` adds a remote called `canonical`). The add is transactional with the fetch: the remote is created, then fetched; if the fetch fails (bad url, unreachable repo) the remote is removed again, so nothing half-configured is left behind. Re-adding a remote that already points at the same url is a no-op; a name collision with a different url errors with a `git remote set-url` hint. Local-path remotes are not supported.
 
-### `gitgum switch`
+### `gitgum switch` (`gg sw`)
 
 Pick a branch to switch to. Local and remote branches stream into the picker live, deduplicated.
 
@@ -129,9 +113,8 @@ Print one or more status sections, named by a comma-separated argument:
 - `worktree` (`w`) -- linked worktrees
 - `changes` (`c`) -- a tree-formatted view of the working-tree changes (modified files get an inline `(+a,-d)` line-change count)
 - `head` (`h`) -- the current branch, its short sha and its upstream, as `* (origin/)main 1a2b3c4 [ahead 7]`. A merge, rebase, cherry-pick, revert or bisect in progress is reported under that line
-- `all` (`a`) -- every section above, in that order
 
-Sections render in the order given, and a repeated section moves to its last position -- `b,r,b` renders as `r,b`, and `all,b` is every section with `branch` at the end. Surrounding whitespace is ignored, so `gg status "b, r"` works. A single section prints bare; two or more get headers. `gg status` with no argument is `gg status changes,head`, and `gg status -a` / `--all` is `gg status all`.
+Sections render in the order given, and a repeated section moves to its last position -- `b,r,b` renders as `r,b`. Surrounding whitespace is ignored, so `gg status "b, r"` works. A single section prints bare; two or more get headers. `gg status` with no argument is `gg status changes,head`, and `gg status -a` / `--all` is every section, in the order listed above.
 
 On a detached HEAD, `head` names the commit and every ref that contains it -- local branches first, then remote-only branches, then tags, closest first. The `~N` suffix is the commit's distance below that ref, and is omitted when the commit sits off the ref's first-parent chain:
 
@@ -165,11 +148,11 @@ The graph is laid out by the in-tree [`src/graph`](src/graph) library rather tha
 
 Shows the newest 20 commits, counted by date across all branches. `-n N` / `--max-count N` asks for another number and `-n -1` for the full history; the number can be attached (`-n100`, `-n=100`, `-n-1`).
 
-By default the checked-out commit (and anything descending from it) sinks to the bottom of the graph even when another branch has newer commits. A checked-out commit older than the newest N is drawn anyway, along with the commits linking it to them. `--no-head-float` turns both off and orders purely by date. `--reverse` / `-r` flips the whole graph to newest-first, which is mostly useful in watch mode. Pass `--watch` / `-w` (optional attached interval, as for [`status`](#gitgum-status-gg-s)) for an auto-refreshing alt-screen view with `j/k g/G` scroll.
+The checked-out commit (and anything descending from it) sinks to the bottom of the graph even when another branch has newer commits. A checked-out commit older than the newest N is drawn anyway, along with the commits linking it to them. `--reverse` / `-r` flips the whole graph to newest-first, which is mostly useful in watch mode. Pass `--watch` / `-w` (optional attached interval, as for [`status`](#gitgum-status-gg-s)) for an auto-refreshing alt-screen view with `j/k g/G` scroll.
 
-### `gitgum diff`
+### `gitgum diff [LEVEL]` (`gg d`)
 
-Show the working-tree diff as a coloured diffstat -- one row per file with a bar in proportion, sized to your terminal -- not a full patch. With no `--mode` it auto-cascades work -> index -> untracked -> head and shows the first non-empty level, so `gg diff` surfaces whatever there is to look at. `--mode` / `-m` locks to one level: `work` (unstaged), `index` (staged), `untracked`, or `head` (last commit). Pass `--watch` / `-w` (optional attached interval) for an auto-refreshing alt-screen view where number keys and `tab` pick and pin which levels are shown.
+Show the working-tree diff as a coloured diffstat -- one row per file with a bar in proportion, sized to your terminal -- not a full patch. With no argument it cascades work -> index -> untracked -> head and shows the first non-empty level, so `gg diff` surfaces whatever there is to look at. Naming a level shows that one alone: `work` (unstaged), `index` (staged), `untracked`, or `head` (last commit). Pass `--watch` / `-w` (optional attached interval) for an auto-refreshing alt-screen view where number keys and `tab` pick and pin which levels are shown.
 
 ### `gitgum push`
 
@@ -194,7 +177,7 @@ Interactively delete a local branch and optionally its remote tracking branch. T
 
 ### `gitgum clean`
 
-Discard working-tree changes and untracked files. Flags: `--changes`, `--untracked`, `--ignored`, `--all`, `--yes`.
+Discard working-tree changes and untracked files, after listing them and asking. `--ignored` takes ignored files too, and `--yes` / `-y` skips the question.
 
 ### `gitgum empty`
 
@@ -204,40 +187,15 @@ Create an empty commit (`--allow-empty`) and optionally push it. Useful for kick
 
 Pick an open PR from a remote (`refs/pull/N/head` or `/merge`) and check it out locally as `pr/<remote>/<number>` (e.g. `pr/origin/51`), so the branch reads as a PR at a glance. The PR's identity (remote, number, head/merge) is recorded in repo-local config on the branch, which lets a later `gg pull` re-fetch the PR head even though the branch has no upstream. Re-running on an existing PR branch offers to reset it to the latest PR state.
 
-### `gitgum replay-list A B`
-
-List commits on branch A that have diverged from trunk/base branch B, in chronological order. Equivalent to:
-```bash
-git rev-list $(git merge-base A B)..A --reverse
-```
-Useful for identifying the feature commits on a branch that need to be replayed or cherry-picked onto another base.
-
 ### `gitgum release patch|minor|major`
 
 Bump `VERSION` (or fall back to the latest `vX.Y.Z` tag), commit, and create an annotated tag. Prompts (default no) when not on `main`. If the working tree has tracked uncommitted changes, prompts to auto-stash them (untracked files are left alone, partial-hunk staging is preserved on restore). Push is left manual so the result can be inspected. If HEAD is already a release (a `release: vX.Y.Z` commit with that tag at HEAD) it does nothing but print the push command; `--force` / `-f` bumps again on top of it.
 
 Before committing, scans every tracked text file for lines mentioning the current version (line contains the word "version" + a boundaried token match), and offers them in a multi-select picker. Picked lines get a plain string-replace bump (no language-specific parsing) and ride in the release commit. Esc / no picks skips the auto-edits; the release proceeds either way. Binary files and files larger than 4 MiB are soft-skipped.
 
-### `gitgum worktree-switch [N]` (`gg w`, `gg w+`, `gg w-`)
+### `gitgum completion fish|bash|zsh|nu`
 
-`cd` between the worktrees of the current repo. Worktrees are numbered by [`gg doctor`](#gitgum-doctor)'s naming rule -- `<repo>` is 1, `<repo>-N` is N -- and only worktrees that follow it, sitting beside the main one, count; anything else (a bare entry, a pruned one, a worktree named after its branch) is ignored. `<repo>` is the forge repo name when the remotes agree on one, else the main worktree's own directory name.
-
-- `gg w 3` -- go to `<repo>-3`; an unknown number errors, listing the ones that exist
-- `gg w` / `gg w+` -- cycle to the next number, wrapping from the highest back to 1; from a directory that isn't a numbered worktree it lands on 1
-- `gg w-` -- cycle to the previous number, wrapping from 1 back to the highest; from a directory that isn't a numbered worktree it lands on the highest
-
-The long spellings are `worktree-switch+` and `worktree-switch-`. Before the switch, the worktree being left and the one being entered are each printed the way [`gg status head`](#gitgum-status-gg-s) prints them:
-
-```
-* (lczyk/)main 87538fa
-* (lczyk/)feat/x 1a2b3c4 [ahead 2]
-```
-
-The binary itself only prints the chosen path on stdout (a subdirectory of a worktree counts as that worktree) -- those two lines go to stderr; the `cd` happens in the [shell function](#the-cd-wrapper) `gg completion --cd` prints. Nothing is stashed or checked out -- it's a `cd`.
-
-### `gitgum completion [--cd] fish|bash|zsh|nu`
-
-Print the shell completion script for the given shell, or with `--cd` the [wrapper function](#the-cd-wrapper) that lets `worktree-switch` change directory.
+Print the shell completion script for the given shell.
 
 ### `gitgum doctor`
 
@@ -250,7 +208,6 @@ Diagnose known inconsistencies in the repo's remote / worktree layout and branch
 - `prunable-worktree` -- a registered worktree whose directory is gone (fixable by pruning).
 - `gone-upstream` -- a branch whose upstream was deleted on the remote (warning; suggests either unsetting the upstream or deleting the branch).
 - `duplicate-remote` -- two remotes pointing at the same url (warning).
-- `cd-wrapper` -- the [shell function](#the-cd-wrapper) behind `gg w` is not installed in the calling shell (fixable; the fix names your `$SHELL`). Detected via a marker the function sets, so this is about the shell you ran doctor from, not the repo.
 
 ## `fuzzyfinder` (`ff`) — the standalone CLI
 
