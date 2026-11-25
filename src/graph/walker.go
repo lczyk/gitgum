@@ -1,10 +1,5 @@
 package graph
 
-import (
-	"slices"
-	"sort"
-)
-
 // ------ active-lanes row-walker ------------------------------------------------
 //
 // Model: walk nodes newest-first maintaining `lanes` -- one column per live
@@ -26,17 +21,29 @@ import (
 // lanes end higher up the page. The gutter is wide, not broken -- read the
 // lane's own endpoints before suspecting a dropped edge.
 
-type laneEdge struct {
-	target string // parent node id this lane heads toward
+// lane is one column: free, or carrying an edge toward target.
+type lane struct {
+	target string // parent node id the edge heads toward
+	live   bool
 }
 
 type walkState struct {
-	lanes    []*laneEdge // nil = free column
-	rows     [][]Glyph   // newest-first; reversed at the end
-	gaps     [][]Glyph   // parallel to rows: trailing-slot diagonals (crossings)
-	rowNodes []*Node     // parallel to rows; nil on connector rows
-	width    int
-	opt      Opt
+	lanes []lane
+
+	// Rows are kept back to back in two flat buffers, newest-first, rather
+	// than as a slice each: cells for the column glyphs, gapCells for the
+	// trailing-slot diagonals (crossings) of the rows that have any. Row i is
+	// cells[rowEnd[i-1]:rowEnd[i]], as long as the lane count was when it was
+	// drawn, and its gaps start at gapAt[i], or there are none when that is -1.
+	cells    []Glyph
+	rowEnd   []int
+	gapCells []Glyph
+	gapAt    []int
+	rowNodes []*Node // parallel to rowEnd; nil on connector rows
+
+	hitBuf []int // scratch for hits
+	width  int
+	opt    Opt
 }
 
 func layoutWalker(nodes []Node, opt Opt) LayoutResult {
@@ -48,17 +55,20 @@ func layoutWalker(nodes []Node, opt Opt) LayoutResult {
 	// merge" placement. Column assignment is all done here in the walker.
 	st := newLayoutState(nodes)
 	st.sort()
+	// Rows are a permutation of 0..n-1, so newest-first order is a lookup.
 	order := make([]*nodeState, len(st.nodes))
-	copy(order, st.nodes)
-	sort.Slice(order, func(i, j int) bool { return order[i].row > order[j].row }) // newest first
+	for _, ns := range st.nodes {
+		order[len(order)-1-ns.row] = ns
+	}
 
 	// Every node emits a row and fans add connector rows on top, so len(nodes)
 	// is a floor rather than a bound -- but starting there is what keeps emit
 	// off the regrowth treadmill, which dominated the walker's allocation.
 	w := &walkState{
 		opt:      opt,
-		rows:     make([][]Glyph, 0, len(nodes)),
-		gaps:     make([][]Glyph, 0, len(nodes)),
+		cells:    make([]Glyph, 0, len(nodes)),
+		rowEnd:   make([]int, 0, len(nodes)),
+		gapAt:    make([]int, 0, len(nodes)),
 		rowNodes: make([]*Node, 0, len(nodes)),
 	}
 	for _, ns := range order {
@@ -81,7 +91,7 @@ func (w *walkState) place(ns *nodeState) {
 		w.collapse(myCol, hits[1:])
 	} else {
 		myCol = w.allocNear(0)
-		w.lanes[myCol] = &laneEdge{}
+		w.lanes[myCol] = lane{live: true}
 	}
 
 	// node row
@@ -92,7 +102,7 @@ func (w *walkState) place(ns *nodeState) {
 	// parents: first reuses myCol, extras open new lanes and fan out
 	parents := ns.Parents
 	if len(parents) == 0 {
-		w.lanes[myCol] = nil
+		w.lanes[myCol] = lane{}
 		return
 	}
 	w.lanes[myCol].target = parents[0]
@@ -108,7 +118,7 @@ func (w *walkState) place(ns *nodeState) {
 			continue
 		}
 		nc := w.allocNear(myCol + 1)
-		w.lanes[nc] = &laneEdge{target: pid}
+		w.lanes[nc] = lane{target: pid, live: true}
 		newCols = append(newCols, nc)
 	}
 	if len(newCols) > 0 {
@@ -120,7 +130,7 @@ func (w *walkState) place(ns *nodeState) {
 // -1 if none.
 func (w *walkState) targetCol(id string) int {
 	for i, e := range w.lanes {
-		if e != nil && e.target == id {
+		if e.live && e.target == id {
 			return i
 		}
 	}
@@ -160,7 +170,7 @@ func (w *walkState) diag(dStart, dEnd int, glyph Glyph, beforeRow func(d int), s
 		row := w.pipeRow()
 		var gaps []Glyph
 		if d%2 == 1 {
-			gaps = make([]Glyph, len(w.lanes))
+			gaps = w.gapRow()
 			gaps[(d-1)/2] = glyph // diagonal in the inter-column gap
 			for _, c := range split {
 				if abs(d-2*c) == 1 && row[c] == GlyphPipe {
@@ -205,14 +215,16 @@ func (w *walkState) routeMerge(from, to int) {
 	}
 }
 
-// hits returns the columns whose lane targets id, left to right.
+// hits returns the columns whose lane targets id, left to right. The result
+// is scratch space, good until the next call.
 func (w *walkState) hits(id string) []int {
-	var out []int
+	out := w.hitBuf[:0]
 	for i, e := range w.lanes {
-		if e != nil && e.target == id {
+		if e.live && e.target == id {
 			out = append(out, i)
 		}
 	}
+	w.hitBuf = out
 	return out
 }
 
@@ -222,23 +234,38 @@ func (w *walkState) hits(id string) []int {
 // fanOut only knows how to sweep rightward.
 func (w *walkState) allocNear(pref int) int {
 	for c := pref; c < len(w.lanes); c++ {
-		if w.lanes[c] == nil {
+		if !w.lanes[c].live {
 			return c
 		}
 	}
-	w.lanes = append(w.lanes, nil)
+	w.lanes = append(w.lanes, lane{})
 	return len(w.lanes) - 1
 }
 
-// pipeRow renders the current lane state as a row of pipes.
+// pipeRow starts a new row at the end of cells and draws the current lane
+// state into it as pipes. The row is the caller's to edit until it hands it
+// to emit, and has to go there before the next one is started.
 func (w *walkState) pipeRow() []Glyph {
-	g := make([]Glyph, len(w.lanes))
+	g := growRow(&w.cells, len(w.lanes))
 	for i, e := range w.lanes {
-		if e != nil {
+		if e.live {
 			g[i] = GlyphPipe
 		}
 	}
 	return g
+}
+
+// gapRow starts the blank gap row that goes with the row pipeRow just handed
+// out, under the same terms.
+func (w *walkState) gapRow() []Glyph {
+	return growRow(&w.gapCells, len(w.lanes))
+}
+
+// growRow extends buf by n blank cells and returns them.
+func growRow(buf *[]Glyph, n int) []Glyph {
+	at := len(*buf)
+	*buf = append(*buf, make([]Glyph, n)...)
+	return (*buf)[at:]
 }
 
 // collapse converges the extra child lanes into myCol as a single half-column
@@ -265,8 +292,8 @@ func (w *walkState) collapse(myCol int, extras []int) {
 	w.diag(2*maxE-1, 2*myCol+1, GlyphSlash, func(d int) {
 		// Absorb any extra the front has now reached (its pipe at/right of d).
 		for _, c := range extras {
-			if 2*c >= d && w.lanes[c] != nil {
-				w.lanes[c] = nil
+			if 2*c >= d && w.lanes[c].live {
+				w.lanes[c] = lane{}
 			}
 		}
 	}, w.splitCols(extras, myCol))
@@ -302,47 +329,42 @@ func (w *walkState) fanOut(myCol int, newCols []int) {
 		return
 	}
 	maxC := myCol
-	saved := make([]*laneEdge, len(newCols))
+	saved := make([]lane, len(newCols))
 	for i, c := range newCols {
 		if c > maxC {
 			maxC = c
 		}
 		saved[i] = w.lanes[c]
-		w.lanes[c] = nil // born via the diagonal; verticalises once reached
+		w.lanes[c] = lane{} // born via the diagonal; verticalises once reached
 	}
 	w.diag(2*myCol+1, 2*maxC-1, GlyphBackslash, func(d int) {
 		// Settle any new lane the front has now reached (mirror of collapse).
 		for i, c := range newCols {
-			if 2*c <= d && w.lanes[c] == nil {
+			if 2*c <= d && !w.lanes[c].live {
 				w.lanes[c] = saved[i] // pipe from this row on
 			}
 		}
 	}, w.splitCols(newCols, myCol))
 	// Any lane the sweep didn't reach (its col is at/beyond maxC's gap) settles now.
 	for i, c := range newCols {
-		if w.lanes[c] == nil {
+		if !w.lanes[c].live {
 			w.lanes[c] = saved[i]
 		}
 	}
 }
 
-// emit appends a row and tracks the running width. gaps may be nil. Connector
-// rows (no node) that carry no diagonal -- in either the column glyphs or the
-// gaps -- are pure pipes between two node rows, redundant, so they're dropped.
-// A split marker never needs checking for: diag only draws one on a row whose
-// gap already holds the diagonal it marks.
+// emit keeps the row pipeRow last handed out, and its gap row if gapRow made
+// one (gaps is nil otherwise), and tracks the running width.
 func (w *walkState) emit(row []Glyph, gaps []Glyph, node *Node) {
-	if node == nil {
-		diagonal := func(g Glyph) bool { return g == GlyphSlash || g == GlyphBackslash }
-		if !slices.ContainsFunc(row, diagonal) && !slices.ContainsFunc(gaps, diagonal) {
-			return
-		}
-	}
 	if len(row) > w.width {
 		w.width = len(row)
 	}
-	w.rows = append(w.rows, row)
-	w.gaps = append(w.gaps, gaps)
+	gapAt := -1
+	if gaps != nil {
+		gapAt = len(w.gapCells) - len(gaps)
+	}
+	w.rowEnd = append(w.rowEnd, len(w.cells))
+	w.gapAt = append(w.gapAt, gapAt)
 	w.rowNodes = append(w.rowNodes, node)
 }
 
@@ -355,7 +377,7 @@ func (w *walkState) emit(row []Glyph, gaps []Glyph, node *Node) {
 // and the orientation it already drew, so that case is simply the flip not
 // happening. Reversing twice would land back here anyway.
 func (w *walkState) finish() LayoutResult {
-	n := len(w.rows)
+	n := len(w.rowEnd)
 	out := make([]Row, n)
 	flip := !w.opt.Reverse
 	copyRow := func(dst, src []Glyph) {
@@ -376,8 +398,8 @@ func (w *walkState) finish() LayoutResult {
 	// next row's cells.
 	glyphBuf := make([]Glyph, n*w.width)
 	gapRows := 0
-	for _, s := range w.gaps {
-		if s != nil {
+	for _, at := range w.gapAt {
+		if at >= 0 {
 			gapRows++
 		}
 	}
@@ -388,14 +410,19 @@ func (w *walkState) finish() LayoutResult {
 		if flip {
 			src = n - 1 - i
 		}
+		start := 0
+		if src > 0 {
+			start = w.rowEnd[src-1]
+		}
+		row := w.cells[start:w.rowEnd[src]]
 		g := glyphBuf[:w.width:w.width]
 		glyphBuf = glyphBuf[w.width:]
-		copyRow(g, w.rows[src])
+		copyRow(g, row)
 		var gap []Glyph
-		if s := w.gaps[src]; s != nil {
+		if at := w.gapAt[src]; at >= 0 {
 			gap = gapBuf[:w.width:w.width]
 			gapBuf = gapBuf[w.width:]
-			copyRow(gap, s)
+			copyRow(gap, w.gapCells[at:at+len(row)])
 		}
 		out[i] = Row{Node: w.rowNodes[src], Glyphs: g, Gap: gap}
 	}

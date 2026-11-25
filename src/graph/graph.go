@@ -41,7 +41,7 @@ type Node struct {
 }
 
 // Glyph is a single graph-drawing character in one column of one row.
-type Glyph int
+type Glyph uint8
 
 const (
 	GlyphSpace     Glyph = iota // " "
