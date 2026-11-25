@@ -10,13 +10,14 @@ import (
 	flags "github.com/jessevdk/go-flags"
 	"github.com/lczyk/assert"
 	"github.com/lczyk/gitgum/internal/ui"
+	"github.com/lczyk/gitgum/src/commands"
 )
 
 // parseOnly parses args the way main does, without running the command.
-func parseOnly(t *testing.T, args ...string) (*Options, error) {
+func parseOnly(t *testing.T, args ...string) (*commands.Options, error) {
 	t.Helper()
-	var opts Options
-	parser := newParser(&opts)
+	var opts commands.Options
+	parser := commands.NewParser(&opts)
 	parser.CommandHandler = func(flags.Commander, []string) error { return nil }
 	_, err := parser.ParseArgs(args)
 	return &opts, err
@@ -64,20 +65,20 @@ func TestWatchSpellings(t *testing.T) {
 		on       bool
 		interval time.Duration
 	}
-	get := map[string]func(*Options) picked{
-		"status": func(o *Options) picked {
+	get := map[string]func(*commands.Options) picked{
+		"status": func(o *commands.Options) picked {
 			if o.Status.Watch == nil {
 				return picked{}
 			}
 			return picked{true, time.Duration(*o.Status.Watch)}
 		},
-		"tree": func(o *Options) picked {
+		"tree": func(o *commands.Options) picked {
 			if o.Tree.Watch == nil {
 				return picked{}
 			}
 			return picked{true, time.Duration(*o.Tree.Watch)}
 		},
-		"diff": func(o *Options) picked {
+		"diff": func(o *commands.Options) picked {
 			if o.Diff.Watch == nil {
 				return picked{}
 			}
@@ -127,21 +128,41 @@ func TestCommandFlagsAreNotHoisted(t *testing.T) {
 	}
 }
 
-// Every spelling of the worktree commands resolves, the ones added outside the
-// struct tags included.
-func TestWorktreeSwitchSpellings(t *testing.T) {
-	parser := newParser(&Options{})
-	for spelling, want := range map[string]string{
-		"worktree-switch":  "worktree-switch",
-		"w":                "worktree-switch",
-		"worktree-switch+": "worktree-switch",
-		"w+":               "worktree-switch",
-		"worktree-switch-": "worktree-switch-",
-		"w-":               "worktree-switch-",
+// Each alias resolves to its command, and nothing else answers to one letter.
+func TestCommandAliases(t *testing.T) {
+	parser := commands.NewParser(&commands.Options{})
+	for alias, want := range map[string]string{
+		"s": "status", "t": "tree", "b": "branch", "p": "push", "d": "diff", "sw": "switch",
 	} {
-		c := parser.Find(spelling)
-		assert.That(t, c != nil && c.Name == want, "%q resolves to %v, want %q", spelling, c, want)
+		c := parser.Find(alias)
+		assert.That(t, c != nil && c.Name == want, "%q resolves to %v, want %q", alias, c, want)
 	}
+	for _, gone := range []string{"w", "w+", "w-", "worktree-switch", "replay-list", "version"} {
+		assert.That(t, parser.Find(gone) == nil, "%q should not be a command", gone)
+	}
+}
+
+// The version flag is the first argument or it is not the version flag: past
+// a command, -v is that command's to accept or refuse.
+func TestIsVersionFlag(t *testing.T) {
+	for _, args := range [][]string{{"-v"}, {"--version"}, {"--version", "tree"}} {
+		assert.That(t, isVersionFlag(args), "%v asks for the version", args)
+	}
+	for _, args := range [][]string{nil, {"tree", "-v"}, {"tree", "--version"}, {"-h", "-v"}, {"version"}} {
+		assert.That(t, !isVersionFlag(args), "%v does not ask for the version", args)
+	}
+	_, err := parseOnly(t, "tree", "-v")
+	var flagsErr *flags.Error
+	assert.That(t, errors.As(err, &flagsErr) && flagsErr.Type == flags.ErrUnknownFlag, "tree -v: want an unknown-flag error, got %v", err)
+}
+
+// A call with nothing to run prints the help and succeeds, as does the help
+// pseudo-command. A word that is no command is a usage error.
+func TestRunWithoutACommand(t *testing.T) {
+	for _, args := range [][]string{nil, {"help"}, {"--help"}, {"-h"}} {
+		assert.Equal(t, run(args), exitOK, args)
+	}
+	assert.Equal(t, run([]string{"no-such-command"}), exitUsage)
 }
 
 // Ensures every field of Options implements flags.Commander. A wrong Execute
@@ -149,7 +170,7 @@ func TestWorktreeSwitchSpellings(t *testing.T) {
 // exits 0, prints nothing).
 func TestAllCommandsImplementCommander(t *testing.T) {
 	commanderType := reflect.TypeOf((*flags.Commander)(nil)).Elem()
-	optsType := reflect.TypeOf(Options{})
+	optsType := reflect.TypeOf(commands.Options{})
 
 	assert.That(t, optsType.NumField() > 0, "Options has no fields")
 

@@ -87,16 +87,6 @@ func TestStatusCommand_SectionSelection(t *testing.T) {
 			args:    []string{"worktree,head"},
 			present: []string{"WORKTREES", "HEAD"},
 		},
-		// no remote is configured in a temp repo, and REMOTES suppresses
-		// itself when there is nothing to list.
-		"all section": {
-			args:    []string{"all"},
-			present: []string{"BRANCHES", "WORKTREES", "HEAD"},
-		},
-		"all short name": {
-			args:    []string{"a"},
-			present: []string{"BRANCHES", "WORKTREES", "HEAD"},
-		},
 	}
 
 	for name, tt := range cases {
@@ -130,6 +120,17 @@ func TestStatusCommand_UnknownSection(t *testing.T) {
 	assert.ContainsString(t, err.Error(), `unknown status section "bogus"`)
 }
 
+// Every section at once is the --all flag. "all" is not a section name.
+func TestStatusCommand_AllIsNotASection(t *testing.T) {
+	t.Parallel()
+	dir := temp_repo.NewRepo(t)
+	for _, spec := range []string{"all", "a", "branch,all"} {
+		cmd := &StatusCommand{cmdIO: cmdIO{Out: &strings.Builder{}, Repo: git.Repo{Dir: dir}}}
+		err := cmd.Execute([]string{spec})
+		assert.Error(t, err, "unknown status section", spec)
+	}
+}
+
 func TestParseSections(t *testing.T) {
 	t.Parallel()
 	ids := func(secs []statusSection) []string {
@@ -151,12 +152,6 @@ func TestParseSections(t *testing.T) {
 		"order preserved":             {spec: "head,branch", expected: []string{"head", "branch"}},
 		"duplicates keep last":        {spec: "b,r,b,w", expected: []string{"remote", "branch", "worktree"}},
 		"long and short are the same": {spec: "branch,b", expected: []string{"branch"}},
-		"all expands in order":        {spec: "all", expected: []string{"branch", "remote", "worktree", "changes", "head"}},
-		"all short name":              {spec: "a", expected: []string{"branch", "remote", "worktree", "changes", "head"}},
-		"all is case insensitive":     {spec: "ALL", expected: []string{"branch", "remote", "worktree", "changes", "head"}},
-		"a section after all moves":   {spec: "all,branch", expected: []string{"remote", "worktree", "changes", "head", "branch"}},
-		"all after a section wins":    {spec: "branch,all", expected: []string{"branch", "remote", "worktree", "changes", "head"}},
-		"all twice is once":           {spec: "all,a", expected: []string{"branch", "remote", "worktree", "changes", "head"}},
 	}
 
 	for name, tt := range cases {

@@ -17,25 +17,22 @@ import (
 type statusSection struct {
 	id     string
 	header string
+	about  string // one line for the shell completions
 	render func(s *StatusCommand, out io.Writer, header func()) error
 }
 
 // sectionOrder is the canonical list, used for the "unknown section" error and
 // for lookups. Each section is addressable by its full name or its first letter.
 var sectionOrder = []statusSection{
-	{id: "branch", header: "BRANCHES", render: (*StatusCommand).renderBranches},
-	{id: "remote", header: "REMOTES", render: (*StatusCommand).renderRemotes},
-	{id: "worktree", header: "WORKTREES", render: (*StatusCommand).renderWorktrees},
-	{id: "changes", header: "CHANGES", render: (*StatusCommand).renderChanges},
-	{id: "head", header: "HEAD", render: (*StatusCommand).renderHead},
+	{id: "branch", header: "BRANCHES", about: "Local branches", render: (*StatusCommand).renderBranches},
+	{id: "remote", header: "REMOTES", about: "Configured remotes", render: (*StatusCommand).renderRemotes},
+	{id: "worktree", header: "WORKTREES", about: "Linked worktrees", render: (*StatusCommand).renderWorktrees},
+	{id: "changes", header: "CHANGES", about: "Working-tree changes", render: (*StatusCommand).renderChanges},
+	{id: "head", header: "HEAD", about: "HEAD summary line", render: (*StatusCommand).renderHead},
 }
 
 // defaultSections is what bare `gg status` renders.
 var defaultSections = []string{"changes", "head"}
-
-// allSections names every section at once. It renders nothing itself: it
-// expands, in sectionOrder, wherever it appears in a spec.
-const allSections = "all"
 
 func lookupSection(name string) (statusSection, bool) {
 	for _, sec := range sectionOrder {
@@ -48,8 +45,7 @@ func lookupSection(name string) (statusSection, bool) {
 
 // parseSections turns a comma-separated spec ("b, changes ,b") into the
 // sections to render. Whitespace is stripped, duplicates collapse onto their
-// *last* occurrence -- so "a,b,a,c" and "b,a,c" render identically, and
-// "all,head" is every section with HEAD moved to the end.
+// *last* occurrence -- so "b,r,b" and "r,b" render identically.
 func parseSections(spec string) ([]statusSection, error) {
 	var names []string
 	for tok := range strings.SplitSeq(spec, ",") {
@@ -65,16 +61,11 @@ func parseSections(spec string) ([]statusSection, error) {
 
 	var resolved []statusSection
 	for _, name := range names {
-		switch lower := strings.ToLower(name); lower {
-		case allSections, allSections[:1]:
-			resolved = append(resolved, sectionOrder...)
-		default:
-			sec, ok := lookupSection(lower)
-			if !ok {
-				return nil, fmt.Errorf("unknown status section %q (known: %s)", name, knownSections())
-			}
-			resolved = append(resolved, sec)
+		sec, ok := lookupSection(strings.ToLower(name))
+		if !ok {
+			return nil, fmt.Errorf("unknown status section %q (known: %s)", name, knownSections())
 		}
+		resolved = append(resolved, sec)
 	}
 
 	last := make(map[string]int, len(resolved))
@@ -91,8 +82,7 @@ func parseSections(spec string) ([]statusSection, error) {
 }
 
 func knownSections() string {
-	names := make([]string, 0, len(sectionOrder)+1)
-	names = append(names, fmt.Sprintf("%s (%s)", allSections, allSections[:1]))
+	names := make([]string, 0, len(sectionOrder))
 	for _, sec := range sectionOrder {
 		names = append(names, fmt.Sprintf("%s (%s)", sec.id, sec.id[:1]))
 	}

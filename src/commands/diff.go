@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -23,6 +24,14 @@ import (
 // HEAD~1..HEAD, which reads as "no local changes" when there are some.
 var diffModes = []string{"work", "index", "untracked", "head"}
 
+// diffModeAbout says what each mode shows, in a line for the shell completions.
+var diffModeAbout = map[string]string{
+	"work":      "Unstaged changes",
+	"index":     "Staged changes",
+	"untracked": "Untracked files",
+	"head":      "The last commit",
+}
+
 // untrackedCountTimeout caps per-file line-counting for untracked entries.
 // On timeout the entry renders with `+???,-???` and a `+++---` bar marker
 // rather than blocking the whole diff render.
@@ -31,7 +40,7 @@ const untrackedCountTimeout = 200 * time.Millisecond
 type DiffCommand struct {
 	cmdIO
 	Watch *watchInterval `long:"watch" short:"w" optional:"yes" optional-value:"2" value-name:"INTERVAL" description:"watch mode: redraw every INTERVAL, attached as -w5 or --watch=500ms (default 2s, min 1s)"`
-	Mode  string         `long:"mode" short:"m" description:"lock to a diff level: work (unstaged), index (staged), untracked, head (last commit). default: auto-cascade over work/index/untracked/head"`
+	Args  diffArgs       `positional-args:"yes"`
 
 	// width is the column count the diffstat bars are laid out for. Zero means
 	// "measure os.Stdout", which is only right when that is where the output
@@ -39,15 +48,19 @@ type DiffCommand struct {
 	width int
 }
 
+type diffArgs struct {
+	Level string `positional-arg-name:"LEVEL" description:"show this level alone: work (unstaged), index (staged), untracked, head (last commit). default: the first of them that has anything"`
+}
+
 func (d *DiffCommand) Execute(args []string) error {
 	if err := d.repo().CheckInRepo(); err != nil {
 		return err
 	}
 	if len(args) > 0 {
-		return fmt.Errorf("diff takes no arguments")
+		return fmt.Errorf("diff takes at most one level, got %d more argument(s)", len(args))
 	}
-	if d.Mode != "" && d.Mode != "work" && d.Mode != "index" && d.Mode != "head" && d.Mode != "untracked" {
-		return fmt.Errorf("--mode must be one of: work, index, head, untracked")
+	if d.Args.Level != "" && !slices.Contains(diffModes, d.Args.Level) {
+		return fmt.Errorf("unknown diff level %q (known: %s)", d.Args.Level, strings.Join(diffModes, ", "))
 	}
 	if d.Watch != nil {
 		return d.runWatch()
@@ -56,7 +69,7 @@ func (d *DiffCommand) Execute(args []string) error {
 }
 
 func (d *DiffCommand) render(w io.Writer) error {
-	if d.Mode == "untracked" {
+	if d.Args.Level == "untracked" {
 		return d.renderUntracked(w)
 	}
 	out, level, err := d.collectOutput()
@@ -193,12 +206,12 @@ func (d *DiffCommand) collectDiff(level string) (string, error) {
 	}
 }
 
-// collectOutput runs the cascade (work -> index -> untracked -> head) unless Mode is set,
+// collectOutput runs the cascade (work -> index -> untracked -> head) unless a level was asked for,
 // in which case it returns that level directly. returns (output, level, error).
 func (d *DiffCommand) collectOutput() (string, string, error) {
-	if d.Mode != "" {
-		out, err := d.collectDiff(d.Mode)
-		return out, d.Mode, err
+	if d.Args.Level != "" {
+		out, err := d.collectDiff(d.Args.Level)
+		return out, d.Args.Level, err
 	}
 	for _, level := range diffModes {
 		out, err := d.collectDiff(level)
@@ -248,7 +261,7 @@ func (d *DiffCommand) runWatch() error {
 	// tab: advance primary to next, clear all pins.
 	// shift+tab: pin current primary, advance primary to next.
 	// !/@ /#: toggle pin on that specific mode.
-	primaryMode := d.Mode
+	primaryMode := d.Args.Level
 	if primaryMode == "" {
 		for _, level := range diffModes {
 			out, err := d.collectDiff(level)

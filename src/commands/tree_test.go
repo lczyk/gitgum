@@ -266,7 +266,7 @@ func TestTreeCommand_CountKeepsChildrenWithParents(t *testing.T) {
 	temp_repo.RunGit(t, dir, "checkout", "main")
 	backdatedCommit(t, dir, "chore: newest child", "2020-06-11T12:00:00+0000")
 
-	lines := treeLines(t, &TreeCommand{cmdIO: cmdIO{Repo: git.Repo{Dir: dir}}, Count: 2, NoHeadFloat: true})
+	lines := treeLines(t, &TreeCommand{cmdIO: cmdIO{Repo: git.Repo{Dir: dir}}, Count: 2})
 	assert.EqualArrays(t, nodeSubjects(lines), []string{
 		"chore: child dated before its parent",
 		"chore: newest child",

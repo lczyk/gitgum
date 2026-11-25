@@ -275,8 +275,7 @@ func canonicalRepoName(f *facts) (name string, ok bool, findings []Finding) {
 
 // ForgeRepoNames collects the distinct repo names (the "REPO" in
 // github.com/USER/REPO) named by the given remote urls, sorted. Urls on an
-// unmodelled forge contribute nothing. Exported so gg worktree-switch can
-// derive the canonical dir name the same way doctor does.
+// unmodelled forge contribute nothing.
 func ForgeRepoNames(urls []string) []string {
 	seen := map[string]bool{}
 	for _, url := range urls {
@@ -297,8 +296,8 @@ func MatchesRepoDir(base, repo string) bool {
 }
 
 // RepoDirIndex is MatchesRepoDir with the number: "<repo>" is 1, "<repo>-N" is
-// N. gg worktree-switch addresses worktrees by it. Leading zeros are accepted
-// ("foo-02" is 2), so two dirs can map to one index; callers decide.
+// N. Leading zeros are accepted ("foo-02" is 2), so two dirs can map to one
+// index; callers decide.
 func RepoDirIndex(base, repo string) (int, bool) {
 	if base == repo {
 		return 1, true

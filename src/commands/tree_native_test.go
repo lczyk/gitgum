@@ -102,7 +102,7 @@ func TestParseNativeCommits(t *testing.T) {
 		"eee \x001700000000\x00e1",
 	}, "\n")
 
-	got := parseNativeCommits(raw, false, true)
+	got := parseNativeCommits(raw, false)
 	want := []graph.Node{
 		{ID: "aaa", Label: "a1 (HEAD -> main, tag: v1) merge: two parents", Parents: []string{"bbb", "ccc"}, Epoch: 1700000300, Float: true},
 		// HEAD in a subject is not a decoration.
@@ -116,10 +116,6 @@ func TestParseNativeCommits(t *testing.T) {
 		assert.EqualArrays(t, got[i].Parents, want[i].Parents)
 		assert.Equal(t, got[i].Epoch, want[i].Epoch)
 		assert.Equal(t, got[i].Float, want[i].Float, "float of %s", want[i].ID)
-	}
-
-	for _, n := range parseNativeCommits(raw, false, false) {
-		assert.That(t, !n.Float, "%s floats with floatHead off", n.ID)
 	}
 }
 
@@ -228,11 +224,6 @@ func TestTreeCommand_HeadFloat(t *testing.T) {
 		assert.Equal(t, lastLabel(lines), "(HEAD -> old) chore: checked out")
 	})
 
-	t.Run("off: the newest tip takes the bottom row", func(t *testing.T) {
-		lines := treeLines(t, &TreeCommand{cmdIO: cmdIO{Repo: repo}, Count: -1, NoHeadFloat: true})
-		assert.Equal(t, lastLabel(lines), "(new) chore: newest")
-	})
-
 	t.Run("reverse puts it on top instead", func(t *testing.T) {
 		lines := treeLines(t, &TreeCommand{cmdIO: cmdIO{Repo: repo}, Count: -1, Reverse: true})
 		require.That(t, len(lines) > 0, "no output")
@@ -242,31 +233,28 @@ func TestTreeCommand_HeadFloat(t *testing.T) {
 
 // HEAD detached below the -n window: head-float splices it back in along
 // with the commits linking it to the window, so the graph stays connected.
+// Only those: "side" is as old and reaches the window too, through the merge,
+// but it does not descend from HEAD and stays out.
 func TestTreeCommand_HeadFloatBridgesToWindow(t *testing.T) {
 	dir := temp_repo.NewRepo(t)
+	temp_repo.RunGit(t, dir, "checkout", "-b", "side")
+	backdatedCommit(t, dir, "chore: side", "2020-01-15T12:00:00+0000")
+	temp_repo.RunGit(t, dir, "checkout", "main")
 	backdatedCommit(t, dir, "chore: detached here", "2020-01-01T12:00:00+0000")
 	temp_repo.RunGit(t, dir, "tag", "anchor")
 	backdatedCommit(t, dir, "chore: bridge", "2020-02-01T12:00:00+0000")
 	backdatedCommit(t, dir, "chore: in window", "2020-06-20T10:00:00+0000")
-	backdatedCommit(t, dir, "chore: tip", "2020-06-20T12:00:00+0000")
+	temp_repo.RunGit(t, dir, "merge", "--no-ff", "-m", "chore: merge side", "side")
 	temp_repo.RunGit(t, dir, "checkout", "--detach", "anchor")
-	repo := git.Repo{Dir: dir}
 
-	t.Run("spliced", func(t *testing.T) {
-		lines := treeLines(t, &TreeCommand{cmdIO: cmdIO{Repo: repo}, Count: 2})
-		assert.EqualArrays(t, lines, []string{
-			"* (HEAD, tag: anchor) chore: detached here",
-			"* chore: bridge",
-			"* chore: in window",
-			"* (main) chore: tip",
-		})
-	})
-
-	t.Run("off: the window alone", func(t *testing.T) {
-		lines := treeLines(t, &TreeCommand{cmdIO: cmdIO{Repo: repo}, Count: 2, NoHeadFloat: true})
-		assert.EqualArrays(t, lines, []string{
-			"* chore: in window",
-			"* (main) chore: tip",
-		})
+	// The window is the merge and the commit under it. The merge's other
+	// parent is outside the output, so its lane runs on up the right side.
+	lines := treeLines(t, &TreeCommand{cmdIO: cmdIO{Repo: git.Repo{Dir: dir}}, Count: 2})
+	assert.EqualArrays(t, lines, []string{
+		"* | (HEAD, tag: anchor) chore: detached here",
+		"* | chore: bridge",
+		"* | chore: in window",
+		"v/",
+		"* (main) chore: merge side",
 	})
 }

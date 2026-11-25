@@ -221,16 +221,15 @@ func TestDiffCommand_WatchRequiresTTY(t *testing.T) {
 	assert.ContainsString(t, err.Error(), "tty")
 }
 
-func TestDiffCommand_RejectsInvalidMode(t *testing.T) {
+func TestDiffCommand_RejectsUnknownLevel(t *testing.T) {
 	dir := temp_repo.NewRepo(t)
 	var buf bytes.Buffer
 	cmd := &DiffCommand{
 		cmdIO: cmdIO{Out: &buf, Repo: git.Repo{Dir: dir}},
-		Mode:  "bogus",
+		Args:  diffArgs{Level: "bogus"},
 	}
 	err := cmd.Execute(nil)
-	assert.Error(t, err, assert.AnyError, "invalid mode should error")
-	assert.ContainsString(t, err.Error(), "work, index, head")
+	assert.Error(t, err, `unknown diff level "bogus" (known: work, index, untracked, head)`)
 }
 
 func TestCollectDiff_Work(t *testing.T) {
@@ -283,7 +282,7 @@ func TestCollectOutput_WithMode(t *testing.T) {
 	// unstaged is empty (work == index), but mode=index forces that level
 	cmd := &DiffCommand{
 		cmdIO: cmdIO{Repo: git.Repo{Dir: dir}},
-		Mode:  "index",
+		Args:  diffArgs{Level: "index"},
 	}
 	out, level, err := cmd.collectOutput()
 	require.NoError(t, err)
@@ -320,7 +319,7 @@ func TestDiffCommand_UntrackedSection_TextFile(t *testing.T) {
 	var buf bytes.Buffer
 	cmd := &DiffCommand{
 		cmdIO: cmdIO{Out: &buf, Repo: repo},
-		Mode:  "untracked",
+		Args:  diffArgs{Level: "untracked"},
 	}
 	require.NoError(t, cmd.Execute(nil))
 	out := buf.String()
@@ -340,7 +339,7 @@ func TestDiffCommand_UntrackedSection_Binary(t *testing.T) {
 	var buf bytes.Buffer
 	cmd := &DiffCommand{
 		cmdIO: cmdIO{Out: &buf, Repo: repo},
-		Mode:  "untracked",
+		Args:  diffArgs{Level: "untracked"},
 	}
 	require.NoError(t, cmd.Execute(nil))
 	out := buf.String()
@@ -377,7 +376,7 @@ func TestDiffCommand_UntrackedSection_OnlyMode(t *testing.T) {
 	var buf bytes.Buffer
 	cmd := &DiffCommand{
 		cmdIO: cmdIO{Out: &buf, Repo: git.Repo{Dir: dir}},
-		Mode:  "untracked",
+		Args:  diffArgs{Level: "untracked"},
 	}
 	require.NoError(t, cmd.Execute(nil))
 	out := buf.String()

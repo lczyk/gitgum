@@ -15,7 +15,6 @@ func TestCompletionCommand_Execute(t *testing.T) {
 	cases := map[string]struct {
 		cmdName string
 		shell   string
-		cd      bool
 		wantErr string // non-empty: expected error pattern; empty: expect success
 	}{
 		"bash with gitgum":      {cmdName: "gitgum", shell: "bash"},
@@ -23,15 +22,13 @@ func TestCompletionCommand_Execute(t *testing.T) {
 		"zsh with gg":           {cmdName: "gg", shell: "zsh"},
 		"invalid shell":         {shell: "invalid", wantErr: "invalid shell type 'invalid'"},
 		"default cmd name":      {shell: "bash"},
-		"cd wrapper":            {cmdName: "gg", shell: "fish", cd: true},
 	}
 
 	for name, tt := range cases {
 		t.Run(name, func(t *testing.T) {
 			var buf strings.Builder
-			cmd := &CompletionCommand{cmdIO: cmdIO{Out: &buf}, cmdName: tt.cmdName}
+			cmd := &CompletionCommand{cmdIO: cmdIO{Out: &buf}, cmdName: tt.cmdName, spec: CompletionSpec()}
 			cmd.Args.Shell = tt.shell
-			cmd.Cd = tt.cd
 
 			err := cmd.Execute(nil)
 			output := buf.String()
@@ -46,8 +43,8 @@ func TestCompletionCommand_Execute(t *testing.T) {
 				} else {
 					assert.ContainsString(t, output, filepath.Base(os.Args[0]))
 				}
-				// the wrapper is only in the --cd output.
-				assert.Equal(t, strings.Contains(output, "GITGUM_CD_WRAPPER"), tt.cd)
+				// The script is for the real command line, not an empty one.
+				assert.ContainsString(t, output, "max-count")
 			}
 		})
 	}

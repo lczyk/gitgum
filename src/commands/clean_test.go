@@ -14,8 +14,6 @@ import (
 	"github.com/lczyk/gitgum/internal/testutil/temp_repo"
 )
 
-func boolPtr(b bool) *bool { return &b }
-
 func fileNotExists(t *testing.T, dir, filename string) {
 	t.Helper()
 	_, err := os.Stat(filepath.Join(dir, filename))
@@ -64,28 +62,6 @@ func TestCleanCommand_Execute(t *testing.T) {
 				fileNotExists(t, dir, "untracked.txt")
 			},
 		},
-		"clean only changes with --no-untracked": {
-			setup: func(t *testing.T, dir string) {
-				temp_repo.WriteFile(t, dir, "README.md", "modified\n")
-				temp_repo.WriteFile(t, dir, "untracked.txt", "untracked\n")
-			},
-			cmd: &CleanCommand{Untracked: boolPtr(false), Yes: true},
-			verify: func(t *testing.T, dir string) {
-				fileContent(t, dir, "README.md", "# test repo\n")
-				fileExists(t, dir, "untracked.txt")
-			},
-		},
-		"clean only untracked with --no-changes": {
-			setup: func(t *testing.T, dir string) {
-				temp_repo.WriteFile(t, dir, "README.md", "modified\n")
-				temp_repo.WriteFile(t, dir, "untracked.txt", "untracked\n")
-			},
-			cmd: &CleanCommand{Changes: boolPtr(false), Yes: true},
-			verify: func(t *testing.T, dir string) {
-				fileContent(t, dir, "README.md", "modified\n")
-				fileNotExists(t, dir, "untracked.txt")
-			},
-		},
 		"clean with --ignored includes ignored files": {
 			setup: func(t *testing.T, dir string) {
 				temp_repo.WriteFile(t, dir, ".gitignore", "*.log\n")
@@ -94,7 +70,7 @@ func TestCleanCommand_Execute(t *testing.T) {
 				temp_repo.WriteFile(t, dir, "test.log", "log\n")
 				temp_repo.WriteFile(t, dir, "untracked.txt", "untracked\n")
 			},
-			cmd: &CleanCommand{Ignored: boolPtr(true), Changes: boolPtr(false), Yes: true},
+			cmd: &CleanCommand{Ignored: true, Yes: true},
 			verify: func(t *testing.T, dir string) {
 				fileNotExists(t, dir, "untracked.txt")
 				fileNotExists(t, dir, "test.log")
@@ -108,37 +84,10 @@ func TestCleanCommand_Execute(t *testing.T) {
 				temp_repo.WriteFile(t, dir, "test.log", "log\n")
 				temp_repo.WriteFile(t, dir, "untracked.txt", "untracked\n")
 			},
-			cmd: &CleanCommand{Changes: boolPtr(false), Yes: true},
+			cmd: &CleanCommand{Yes: true},
 			verify: func(t *testing.T, dir string) {
 				fileNotExists(t, dir, "untracked.txt")
 				fileExists(t, dir, "test.log")
-			},
-		},
-		"--all flag enables everything": {
-			setup: func(t *testing.T, dir string) {
-				temp_repo.WriteFile(t, dir, ".gitignore", "*.log\n")
-				temp_repo.RunGit(t, dir, "add", ".gitignore")
-				temp_repo.RunGit(t, dir, "commit", "-m", "chore: add gitignore")
-				temp_repo.WriteFile(t, dir, "README.md", "modified\n")
-				temp_repo.WriteFile(t, dir, "untracked.txt", "untracked\n")
-				temp_repo.WriteFile(t, dir, "test.log", "log\n")
-			},
-			cmd: &CleanCommand{All: true, Yes: true},
-			verify: func(t *testing.T, dir string) {
-				fileContent(t, dir, "README.md", "# test repo\n")
-				fileNotExists(t, dir, "untracked.txt")
-				fileNotExists(t, dir, "test.log")
-			},
-		},
-		"nothing to clean when both changes and untracked disabled": {
-			setup: func(t *testing.T, dir string) {
-				temp_repo.WriteFile(t, dir, "README.md", "modified\n")
-				temp_repo.WriteFile(t, dir, "untracked.txt", "untracked\n")
-			},
-			cmd: &CleanCommand{Changes: boolPtr(false), Untracked: boolPtr(false), Yes: true},
-			verify: func(t *testing.T, dir string) {
-				fileContent(t, dir, "README.md", "modified\n")
-				fileExists(t, dir, "untracked.txt")
 			},
 		},
 	}

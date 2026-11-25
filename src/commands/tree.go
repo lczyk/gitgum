@@ -15,10 +15,9 @@ import (
 
 type TreeCommand struct {
 	cmdIO
-	Count       commitCount    `short:"n" long:"max-count" value-name:"N" description:"show the newest N commits across all branches, -1 for all (default 20)"`
-	Reverse     bool           `long:"reverse" short:"r" description:"newest-first output (useful in watch mode)"`
-	NoHeadFloat bool           `long:"no-head-float" description:"don't float the checked-out commit (HEAD) to the bottom"`
-	Watch       *watchInterval `long:"watch" short:"w" optional:"yes" optional-value:"2" value-name:"INTERVAL" description:"watch mode: redraw every INTERVAL, attached as -w5 or --watch=500ms (default 2s, min 1s)"`
+	Count   commitCount    `short:"n" long:"max-count" value-name:"N" description:"show the newest N commits across all branches, -1 for all (default 20)"`
+	Reverse bool           `long:"reverse" short:"r" description:"newest-first output (useful in watch mode)"`
+	Watch   *watchInterval `long:"watch" short:"w" optional:"yes" optional-value:"2" value-name:"INTERVAL" description:"watch mode: redraw every INTERVAL, attached as -w5 or --watch=500ms (default 2s, min 1s)"`
 }
 
 // commitCount is the value of -n: how many commits to show, or -1 for all.

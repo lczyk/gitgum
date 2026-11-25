@@ -10,12 +10,14 @@ import (
 
 type CompletionCommand struct {
 	cmdIO
-	Cd   bool `long:"cd" description:"Print the cd wrapper for worktree-switch instead of the completions"`
 	Args struct {
-		Shell string `positional-arg-name:"shell" description:"Shell type (bash, fish, zsh, or nu)"`
+		Shell string `positional-arg-name:"SHELL" description:"Shell type (bash, fish, zsh, or nu)"`
 	} `positional-args:"yes" required:"yes"`
 
 	cmdName string // injectable for testing; empty falls back to os.Args[0]
+	// spec is the command line the script completes. NewParser fills it in
+	// from the parser this command is part of.
+	spec completions.Spec
 }
 
 func (c *CompletionCommand) Execute(args []string) error {
@@ -24,11 +26,7 @@ func (c *CompletionCommand) Execute(args []string) error {
 		cmdName = filepath.Base(os.Args[0])
 	}
 
-	render := completions.Render
-	if c.Cd {
-		render = completions.RenderCd
-	}
-	result, err := render(c.Args.Shell, cmdName)
+	result, err := completions.Render(c.Args.Shell, cmdName, c.spec)
 	if err != nil {
 		return fmt.Errorf("rendering completion: %w", err)
 	}

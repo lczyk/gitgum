@@ -15,11 +15,8 @@ import (
 // implemented twice is a rule that drifts.
 type CleanCommand struct {
 	cmdIO
-	Changes   *bool `long:"changes" description:"Discard staged and unstaged changes (default: true)"`
-	Untracked *bool `long:"untracked" description:"Remove untracked files (default: true)"`
-	Ignored   *bool `long:"ignored" description:"Remove ignored files (default: false)"`
-	All       bool  `long:"all" description:"Enable all cleanup options"`
-	Yes       bool  `short:"y" long:"yes" description:"Skip confirmation prompt"`
+	Ignored bool `long:"ignored" description:"Remove ignored files too"`
+	Yes     bool `short:"y" long:"yes" description:"Skip confirmation prompt"`
 }
 
 func (c *CleanCommand) Execute(args []string) error {
@@ -28,27 +25,7 @@ func (c *CleanCommand) Execute(args []string) error {
 		return err
 	}
 
-	changes := c.Changes == nil || *c.Changes
-	untracked := c.Untracked == nil || *c.Untracked
-	ignored := c.Ignored != nil && *c.Ignored
-
-	if c.All {
-		changes = true
-		untracked = true
-		ignored = true
-	}
-
-	// --ignored implies --untracked
-	if ignored {
-		untracked = true
-	}
-
-	if !changes && !untracked {
-		fmt.Fprintln(c.out(), "Nothing to clean (all options disabled)")
-		return nil
-	}
-
-	opts := dirty.Options{Tracked: changes, Untracked: untracked, Ignored: ignored}
+	opts := dirty.Options{Tracked: true, Untracked: true, Ignored: c.Ignored}
 	plan, err := dirty.Scan(r)
 	if err != nil {
 		return err

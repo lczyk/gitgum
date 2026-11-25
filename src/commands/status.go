@@ -15,11 +15,11 @@ import (
 
 type StatusCommand struct {
 	cmdIO
-	All   bool           `long:"all" short:"a" description:"render every section, same as the 'all' section list"`
+	All   bool           `long:"all" short:"a" description:"render every section"`
 	Flat  bool           `long:"flat" description:"show changes as flat porcelain list instead of tree"`
 	Watch *watchInterval `long:"watch" short:"w" optional:"yes" optional-value:"2" value-name:"INTERVAL" description:"watch mode: redraw every INTERVAL, attached as -w5 or --watch=500ms (default 2s, min 1s). never fetches."`
 	Args  struct {
-		Sections *string `positional-arg-name:"SECTIONS" description:"comma-separated list of sections to render: all (a), branch (b), changes (c), head (h), remote (r), worktree (w). default: changes,head"`
+		Sections *string `positional-arg-name:"SECTIONS" description:"comma-separated list of sections to render: branch (b), changes (c), head (h), remote (r), worktree (w). default: changes,head"`
 	} `positional-args:"yes"`
 
 	// sections is resolved from the positional argument in Execute.
@@ -64,15 +64,16 @@ func (s *StatusCommand) Execute(args []string) error {
 	if len(args) == 1 {
 		spec = args[0]
 	}
-	if s.All {
-		if len(args) == 1 {
-			return fmt.Errorf("--all and a section list (%q) are mutually exclusive", args[0])
-		}
-		spec = allSections
-	}
 	var err error
-	if s.sections, err = parseSections(spec); err != nil {
-		return err
+	switch {
+	case s.All && len(args) == 1:
+		return fmt.Errorf("--all and a section list (%q) are mutually exclusive", args[0])
+	case s.All:
+		s.sections = sectionOrder
+	default:
+		if s.sections, err = parseSections(spec); err != nil {
+			return err
+		}
 	}
 	if s.Watch == nil {
 		return s.renderSections(s.out(), s.sections)

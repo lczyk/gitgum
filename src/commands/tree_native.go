@@ -28,7 +28,7 @@ func (t *TreeCommand) renderNative(w io.Writer, maxCount int) error {
 	}
 
 	useColor := colorEnabled()
-	nodes := parseNativeCommits(stdout, useColor, !t.NoHeadFloat)
+	nodes := parseNativeCommits(stdout, useColor)
 
 	// The count cuts by date across every branch, so it can drop HEAD itself
 	// (and the commits linking it to its in-window descendants) when the
@@ -38,13 +38,13 @@ func (t *TreeCommand) renderNative(w io.Writer, maxCount int) error {
 	// the bottom.
 	// PERF: a window that holds HEAD says so in its decorations, which spares
 	// the usual case the lookup and its git calls.
-	if !t.NoHeadFloat && !slices.ContainsFunc(nodes, func(n graph.Node) bool { return n.Float }) {
+	if !slices.ContainsFunc(nodes, func(n graph.Node) bool { return n.Float }) {
 		ids := make([]string, len(nodes))
 		for i := range nodes {
 			ids[i] = nodes[i].ID
 		}
 		extra := strings.Join(t.headFloatLines(ids), "\n")
-		nodes = append(parseNativeCommits(extra, useColor, true), nodes...)
+		nodes = append(parseNativeCommits(extra, useColor), nodes...)
 	}
 	if len(nodes) == 0 {
 		return nil
@@ -154,9 +154,9 @@ func (t *TreeCommand) headFloatLines(windowIDs []string) []string {
 // "<hash> <parents>\x00<epoch>\x00<short hash>\x00<decorations>\x00<subject>".
 // Lines that don't have all five fields are skipped.
 //
-// floatHead controls whether the checked-out commit (HEAD decoration) gets
-// Node.Float set, sinking it and its descendants to the bottom of the layout.
-func parseNativeCommits(raw string, useColor, floatHead bool) []graph.Node {
+// The checked-out commit (HEAD decoration) gets Node.Float set, which sinks it
+// and its descendants to the bottom of the layout.
+func parseNativeCommits(raw string, useColor bool) []graph.Node {
 	lines := strings.Split(raw, "\n")
 	nodes := make([]graph.Node, 0, len(lines))
 	for _, line := range lines {
@@ -178,7 +178,7 @@ func parseNativeCommits(raw string, useColor, floatHead bool) []graph.Node {
 			Label:   formatLabel(seg[2], decos, seg[4], useColor),
 			Parents: topo[1:],
 			Epoch:   epoch,
-			Float:   floatHead && hasHead(decos),
+			Float:   hasHead(decos),
 		})
 	}
 	return nodes

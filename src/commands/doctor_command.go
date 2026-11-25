@@ -3,7 +3,6 @@ package commands
 import (
 	"fmt"
 	"io"
-	"os"
 	"sort"
 
 	"github.com/lczyk/gitgum/internal/doctor"
@@ -22,9 +21,7 @@ func (d *DoctorCommand) Execute(args []string) error {
 	if err := r.CheckInRepo(); err != nil {
 		return err
 	}
-	findings := doctor.Diagnose(r)
-	findings = append(findings, checkCdWrapper(os.Getenv)...)
-	renderFindings(d.out(), findings)
+	renderFindings(d.out(), doctor.Diagnose(r))
 	return nil
 }
 

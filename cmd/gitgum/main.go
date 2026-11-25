@@ -23,74 +23,32 @@ const (
 	exitCancelled = 130
 )
 
-// Options defines the global command structure
-type Options struct {
-	Clone      commands.CloneCommand      `command:"clone" description:"Clone a repository, applying gg doctor's naming rules"`
-	Switch     commands.SwitchCommand     `command:"switch" description:"Switch to a branch interactively"`
-	Branch     commands.BranchCommand     `command:"branch" alias:"b" description:"Create a new branch off an existing one and switch to it"`
-	CheckoutPR commands.CheckoutPRCommand `command:"checkout-pr" description:"Checkout a pull request from a remote repository"`
-	AddRemote  commands.AddRemoteCommand  `command:"add-remote" description:"Add a remote, applying gg doctor's naming rules"`
-	Completion commands.CompletionCommand `command:"completion" description:"Output shell completion script"`
-	Status     commands.StatusCommand     `command:"status" alias:"s" description:"Show the status of the current git repository"`
-	Push       commands.PushCommand       `command:"push" alias:"p" description:"Push the current branch to a remote repository"`
-	Pull       commands.PullCommand       `command:"pull" description:"Fetch and integrate the current branch's upstream"`
-	Clean      commands.CleanCommand      `command:"clean" description:"Discard working tree changes and untracked files"`
-	Delete     commands.DeleteCommand     `command:"delete" description:"Delete a local branch and optionally its remote tracking branch"`
-	ReplayList commands.ReplayListCommand `command:"replay-list" description:"List commits on branch A since divergence from trunk B"`
-	Empty      commands.EmptyCommand      `command:"empty" description:"Create an empty commit and optionally push it"`
-	Release    commands.ReleaseCommand    `command:"release" description:"Bump VERSION (or latest tag), commit, and tag"`
-	Tree       commands.TreeCommand       `command:"tree" alias:"t" description:"Print a colored commit graph across all branches"`
-	Diff       commands.DiffCommand       `command:"diff" description:"Show working-tree diff with --compact-summary"`
-	Doctor     commands.DoctorCommand     `command:"doctor" description:"Diagnose known inconsistencies in the repo's remote/worktree layout"`
-	// Aliases are the one-letter forms the shell wrapper and completions know
-	// about too; keep the three in step. The same goes for the +/- spellings.
-	WorktreeSwitch     commands.WorktreeSwitchCommand     `command:"worktree-switch" alias:"w" description:"Print the path of worktree N (or the next one) for the shell wrapper to cd into"`
-	WorktreeSwitchBack commands.WorktreeSwitchBackCommand `command:"worktree-switch-" alias:"w-" description:"Like worktree-switch without N, but the previous worktree"`
-}
-
 func main() {
-	// Check for version flag before parsing to avoid command requirement
-	for _, arg := range os.Args[1:] {
-		if arg == "--version" || arg == "-v" {
-			fmt.Println(ver.FormatVersion(vinfo.Version, vinfo.CommitSHA, vinfo.BuildDate, vinfo.BuildInfo))
-			os.Exit(0)
-		}
-	}
-
-	// If no command provided, use fuzzyfinder to select one
-	if len(os.Args) == 1 {
-		cmds := []string{"switch", "branch", "status", "tree", "push", "pull", "clean", "empty", "help"}
-		selected, err := ui.Select("Select command", cmds)
-		if err != nil {
-			os.Exit(report(err))
-		}
-		os.Args = append(os.Args, selected)
-	}
-
-	// `gg help` is an alias for `gg --help` (go-flags has no built-in help command)
-	if len(os.Args) == 2 && os.Args[1] == "help" {
-		os.Args = []string{os.Args[0], "--help"}
-	}
-
-	var opts Options
-	if _, err := newParser(&opts).Parse(); err != nil {
-		os.Exit(report(err))
-	}
+	os.Exit(run(os.Args[1:]))
 }
 
-func newParser(opts *Options) *flags.Parser {
-	// Deliberately not flags.Default: that bundles PrintErrors, which would
-	// make go-flags a second printer alongside the commands themselves. One
-	// owner for error text and exit codes means neither can disagree with the
-	// other, and a message cannot be printed twice.
-	parser := flags.NewParser(opts, flags.HelpFlag|flags.PassDoubleDash)
-	parser.Name = "gitgum"
-	parser.Usage = "[OPTIONS] COMMAND"
-	// go-flags reads a repeated alias tag, but staticcheck (SA5008) rejects one.
-	if c := parser.Find("worktree-switch"); c != nil {
-		c.Aliases = append(c.Aliases, "worktree-switch+", "w+")
+// run is main with the arguments passed in and the exit code handed back.
+func run(args []string) int {
+	switch {
+	case isVersionFlag(args):
+		fmt.Println(ver.FormatVersion(vinfo.Version, vinfo.CommitSHA, vinfo.BuildDate, vinfo.BuildInfo))
+		return exitOK
+	case len(args) == 0, len(args) == 1 && args[0] == "help":
+		// go-flags has no help command, and a bare call has nothing to run.
+		args = []string{"--help"}
 	}
-	return parser
+
+	var opts commands.Options
+	if _, err := commands.NewParser(&opts).ParseArgs(args); err != nil {
+		return report(err)
+	}
+	return exitOK
+}
+
+// isVersionFlag reports whether args ask for the version. Only the first
+// argument counts: past the command, -v belongs to the command.
+func isVersionFlag(args []string) bool {
+	return len(args) > 0 && (args[0] == "--version" || args[0] == "-v")
 }
 
 // report prints an error the way its kind deserves and returns the exit code
