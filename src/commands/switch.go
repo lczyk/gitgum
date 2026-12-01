@@ -12,6 +12,9 @@ import (
 
 type SwitchCommand struct {
 	cmdIO
+	// declinedNamesake records a "leave untracked" answer given at planning,
+	// so the landing reports it rather than "no upstream".
+	declinedNamesake bool
 }
 
 // resolveCurrentBranchContext figures out the current branch, its tracking
@@ -273,11 +276,18 @@ func (s *SwitchCommand) Execute(args []string) error {
 // it goes straight to the update.
 func (s *SwitchCommand) planSelection(p branchPick) (func() error, error) {
 	if p.current {
-		return s.pullCurrent, nil
+		return s.planCurrent()
 	}
 
 	switch p.kind {
 	case localBranch, trackedBranch:
+		remote, err := s.planNamesake(p.branch)
+		if err != nil {
+			return nil, err
+		}
+		if remote != "" {
+			return s.planCheckout(p.branch, retargetTracking(&s.cmdIO, remote, p.branch)), nil
+		}
 		return s.planCheckout(p.branch), nil
 	case remoteBranch:
 		return s.planRemoteSelection(p.remote, p.branch)
@@ -286,10 +296,46 @@ func (s *SwitchCommand) planSelection(p branchPick) (func() error, error) {
 	}
 }
 
-func (s *SwitchCommand) planCheckout(branch string) func() error {
+func (s *SwitchCommand) planCheckout(branch string, steps ...landingStep) func() error {
 	return func() error {
-		return s.landOn(branch, s.checkoutStep(branch), fmt.Sprintf("Switched to '%s'.", localRef(branch)))
+		return s.landOn(branch, s.checkoutStep(branch), fmt.Sprintf("Switched to '%s'.", localRef(branch)), steps...)
 	}
+}
+
+// planCurrent plans the HEAD row: a pull of the branch already checked out,
+// with any namesake question asked now rather than mid-pull.
+func (s *SwitchCommand) planCurrent() (func() error, error) {
+	branch, err := s.repo().GetCurrentBranch()
+	if err != nil {
+		return nil, fmt.Errorf("getting current branch: %w", err)
+	}
+	if branch == "HEAD" { // detached: no branch to track anything
+		return s.pullCurrent, nil
+	}
+	remote, err := s.planNamesake(branch)
+	if err != nil {
+		return nil, err
+	}
+	if remote != "" {
+		return func() error { return (&PullCommand{cmdIO: s.cmdIO}).trackAndPull(branch, remote) }, nil
+	}
+	return s.pullCurrent, nil
+}
+
+// planNamesake asks, before anything is changed, whether an untracked branch
+// should track its remote namesake, and returns the remote picked -- "" when
+// there was nothing to offer or the offer was declined (declinedNamesake).
+func (s *SwitchCommand) planNamesake(branch string) (string, error) {
+	ask, err := untrackedNeedsAsking(s.repo(), branch)
+	if err != nil || !ask {
+		return "", err
+	}
+	remote, offered, err := (&PullCommand{cmdIO: s.cmdIO}).askNamesake(branch)
+	if err != nil {
+		return "", err
+	}
+	s.declinedNamesake = offered && remote == ""
+	return remote, nil
 }
 
 // applySelection plans and acts in one step, for callers holding nothing back.
@@ -305,16 +351,21 @@ func (s *SwitchCommand) applySelection(p branchPick) error {
 // flow. A branch with no upstream (a purely local branch, never pushed) isn't
 // an error here -- there's simply nothing to pull -- so errNoUpstream is
 // reported and swallowed. PR branches and branches with an upstream integrate
-// as `gg pull` would.
+// as `gg pull` would. The namesake offer was made at planning, so it is not
+// made again here.
 func (s *SwitchCommand) pullCurrent() error {
 	branch, err := s.repo().GetCurrentBranch()
 	if err != nil {
 		return fmt.Errorf("getting current branch: %w", err)
 	}
-	pull := &PullCommand{cmdIO: s.cmdIO}
+	pull := &PullCommand{cmdIO: s.cmdIO, noNamesakeOffer: true}
 	if err := pull.pullBranch(branch); err != nil {
 		if errors.Is(err, errNoUpstream) {
-			fmt.Fprintf(s.out(), "'%s' has no upstream; nothing to pull.\n", localRef(branch))
+			if s.declinedNamesake {
+				printLeftUntracked(&s.cmdIO, branch)
+			} else {
+				fmt.Fprintf(s.out(), "'%s' has no upstream; nothing to pull.\n", localRef(branch))
+			}
 			return nil
 		}
 		return err

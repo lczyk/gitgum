@@ -3,6 +3,7 @@ package doctor
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/lczyk/assert"
@@ -284,4 +285,88 @@ func TestDiagnose_MisnamedRemote(t *testing.T) {
 	require.Equal(t, len(findings), 1, "only remote-naming fires (dir + repo are named gitgum)")
 	assert.Equal(t, findings[0].Check, "remote-naming")
 	assert.Equal(t, findings[0].Severity, SevFixable)
+}
+
+func findingsFor(findings []Finding, check string) map[string]Finding {
+	out := map[string]Finding{}
+	for _, f := range findings {
+		if f.Check == check {
+			for _, word := range []string{"pushed", "multi", "cut", "cutfork", "stack", "own", "plain"} {
+				if strings.Contains(f.Message, `"`+word+`"`) {
+					out[word] = f
+				}
+			}
+		}
+	}
+	return out
+}
+
+// namesakeRepo builds one branch per namesake case, tracking origin unless
+// noted, with fork as a second remote:
+//   - pushed: pushed to origin without -u.
+//   - multi: pushed to origin and fork without -u.
+//   - plain: never pushed.
+//   - cut: tracks origin/main, and pushed to origin as itself.
+//   - cutfork: tracks origin/main, pushed only to fork.
+//   - own: tracks its own origin namesake.
+//   - stack: tracks the local main, and pushed to origin as itself.
+func namesakeRepo(t *testing.T) string {
+	t.Helper()
+	local, _ := temp_repo.NewRepoWithRemote(t)
+	forkBare := t.TempDir()
+	temp_repo.RunGit(t, forkBare, "init", "--bare")
+	temp_repo.RunGit(t, local, "remote", "add", "fork", forkBare)
+	temp_repo.RunGit(t, local, "fetch", "origin")
+
+	for _, b := range []string{"pushed", "multi", "plain", "stack"} {
+		temp_repo.RunGit(t, local, "branch", b)
+	}
+	temp_repo.RunGit(t, local, "branch", "--track", "cut", "origin/main")
+	temp_repo.RunGit(t, local, "branch", "--track", "cutfork", "origin/main")
+	temp_repo.RunGit(t, local, "branch", "own")
+	temp_repo.RunGit(t, local, "branch", "--set-upstream-to=main", "stack")
+
+	temp_repo.RunGit(t, local, "push", "origin", "pushed", "multi", "cut", "stack")
+	temp_repo.RunGit(t, local, "push", "-u", "origin", "own")
+	temp_repo.RunGit(t, local, "push", "fork", "multi", "cutfork")
+	return local
+}
+
+func TestCheckUntrackedNamesakes(t *testing.T) {
+	t.Parallel()
+	got := findingsFor(checkUntrackedNamesakes(newFacts(git.Repo{Dir: namesakeRepo(t)})), "untracked-namesake")
+
+	assert.Equal(t, len(got), 2, got)
+	pushed := got["pushed"]
+	assert.Equal(t, pushed.Severity, SevFixable)
+	assert.EqualArrays(t, pushed.Fixes, []string{"git branch --set-upstream-to=origin/pushed pushed"})
+
+	multi := got["multi"]
+	assert.Equal(t, multi.Severity, SevWarning)
+	assert.EqualArrays(t, multi.Fixes, []string{
+		"git branch --set-upstream-to=fork/multi multi",
+		"git branch --set-upstream-to=origin/multi multi",
+	})
+}
+
+func TestCheckMismatchedUpstreams(t *testing.T) {
+	t.Parallel()
+	got := findingsFor(checkMismatchedUpstreams(newFacts(git.Repo{Dir: namesakeRepo(t)})), "mismatched-upstream")
+
+	assert.Equal(t, len(got), 2, got)
+	cut := got["cut"]
+	assert.Equal(t, cut.Severity, SevWarning)
+	assert.ContainsString(t, cut.Message, "tracks origin/main")
+	assert.EqualArrays(t, cut.Fixes, []string{"git branch --set-upstream-to=origin/cut cut"})
+
+	// no namesake on the tracked remote: the other remote's is offered.
+	assert.EqualArrays(t, got["cutfork"].Fixes, []string{"git branch --set-upstream-to=fork/cutfork cutfork"})
+}
+
+// A remote-branch listing that fails is reported once, not by both checks.
+func TestCheckNamesakes_RemoteBranchesError(t *testing.T) {
+	t.Parallel()
+	f := &facts{remoteBranchesErr: os.ErrPermission}
+	assert.Equal(t, len(checkUntrackedNamesakes(f)), 1)
+	assert.Equal(t, len(checkMismatchedUpstreams(f)), 0)
 }

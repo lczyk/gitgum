@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -107,6 +108,9 @@ type LocalBranch struct {
 	// when the branch tracks nothing. A branch tracking another local branch
 	// (branch.<name>.remote = ".") has no remote half, so it arrives bare.
 	Upstream string
+	// UpstreamRemote is branch.<name>.remote as git resolves it: a remote name,
+	// "." for a branch tracking a local one, empty when untracked.
+	UpstreamRemote string
 	// Track is git's own summary of the divergence from Upstream, brackets
 	// included: "[ahead 2, behind 1]", "[gone]", or empty when in sync or
 	// untracked. Kept verbatim because `git status --branch` prints this same
@@ -126,13 +130,24 @@ type LocalBranch struct {
 	Gone bool
 }
 
-// Remote is the remote half of the upstream, empty when there is none.
+// Remote is the remote half of the upstream, empty when there is none. A
+// local upstream has no remote half, whatever slashes its branch name holds.
 func (b LocalBranch) Remote() string {
-	remote, _, ok := strings.Cut(b.Upstream, "/")
-	if !ok {
+	if b.Upstream == "" || b.UpstreamRemote == "." {
 		return ""
 	}
-	return remote
+	return b.UpstreamRemote
+}
+
+// UpstreamBranch is the branch half of the upstream, empty when there is none.
+// Cut on the remote name rather than the first '/', since a branch name may
+// hold slashes and a remote name may not.
+func (b LocalBranch) UpstreamBranch() string {
+	if remote := b.Remote(); remote != "" {
+		branch, _ := strings.CutPrefix(b.Upstream, remote+"/")
+		return branch
+	}
+	return b.Upstream
 }
 
 // localBranchFormat names every field any caller of LocalBranches wants. It is
@@ -145,7 +160,7 @@ func (b LocalBranch) Remote() string {
 // last, being the only field whose content git does not constrain.
 const localBranchFormat = "--format=" +
 	"%(HEAD)%09%(refname:short)%09%(objectname:short)%09" +
-	"%(upstream:short)%09%(upstream:track)%09%(worktreepath)%09%(contents:subject)"
+	"%(upstream:short)%09%(upstream:remotename)%09%(upstream:track)%09%(worktreepath)%09%(contents:subject)"
 
 // LocalBranches lists every local branch and what is known about it, in one
 // read. Asking per branch is one subprocess each.
@@ -175,17 +190,19 @@ func (r Repo) LocalBranches() ([]LocalBranch, error) {
 		}
 		hash, rest, _ := strings.Cut(rest, "\t")
 		upstream, rest, _ := strings.Cut(rest, "\t")
+		upstreamRemote, rest, _ := strings.Cut(rest, "\t")
 		track, rest, _ := strings.Cut(rest, "\t")
 		worktree, subject, _ := strings.Cut(rest, "\t")
 		out = append(out, LocalBranch{
-			Name:         name,
-			Upstream:     upstream,
-			Track:        track,
-			Hash:         hash,
-			Subject:      subject,
-			WorktreePath: worktree,
-			Head:         head == "*",
-			Gone:         track == "[gone]",
+			Name:           name,
+			Upstream:       upstream,
+			UpstreamRemote: upstreamRemote,
+			Track:          track,
+			Hash:           hash,
+			Subject:        subject,
+			WorktreePath:   worktree,
+			Head:           head == "*",
+			Gone:           track == "[gone]",
 		})
 	}
 	return out, nil
@@ -273,6 +290,19 @@ func (r Repo) RemoteBranches() (map[string][]string, error) {
 		out[remote] = append(out[remote], branch)
 	}
 	return out, nil
+}
+
+// NamesakeRemotes picks out of a RemoteBranches listing the remotes holding a
+// branch of exactly this name, sorted.
+func NamesakeRemotes(byRemote map[string][]string, branch string) []string {
+	var out []string
+	for remote, branches := range byRemote {
+		if slices.Contains(branches, branch) {
+			out = append(out, remote)
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 // GetBranchUpstream returns the remote and branch name of the upstream for a local branch.

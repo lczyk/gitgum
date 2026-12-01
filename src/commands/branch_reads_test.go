@@ -75,8 +75,7 @@ func TestStreamBranches_TakesCallerLocals(t *testing.T) {
 	assert.Equal(t, countCalls(calls(), "for-each-ref"), 0)
 }
 
-// Every doctor check reads from one set of answers: seven checks wanting the
-// same three listings used to take nine.
+// Every doctor check reads from one set of answers, each listing taken once.
 func TestDoctorCommand_ReadsEachFactOnce(t *testing.T) {
 	local, remote := temp_repo.NewRepoWithRemote(t)
 	temp_repo.RunGit(t, local, "remote", "add", "second", remote)
@@ -90,6 +89,6 @@ func TestDoctorCommand_ReadsEachFactOnce(t *testing.T) {
 	assert.Equal(t, countExact(calls(), "remote"), 1)
 	assert.Equal(t, countExact(calls(), "remote", "get-url", "origin"), 1)
 	assert.Equal(t, countExact(calls(), "remote", "get-url", "second"), 1)
-	assert.Equal(t, countCalls(calls(), "for-each-ref"), 1)
+	assert.Equal(t, countCalls(calls(), "for-each-ref"), 2) // refs/heads, refs/remotes
 	assert.Equal(t, countCalls(calls(), "worktree"), 1)
 }

@@ -11,6 +11,9 @@ import (
 
 type PullCommand struct {
 	cmdIO
+	// noNamesakeOffer leaves an untracked branch as errNoUpstream rather than
+	// offering its remote namesake, for a caller that asked before mutating.
+	noNamesakeOffer bool
 }
 
 // pullModes lists the integration strategies the picker offers once local and
@@ -66,8 +69,119 @@ func (p *PullCommand) pullBranch(currentBranch string) error {
 		return fmt.Errorf("getting upstream: %w", err)
 	}
 	if upstream == "" {
+		if p.noNamesakeOffer {
+			return errNoUpstream
+		}
+		return p.adoptNamesake(currentBranch)
+	}
+	return p.pullUpstream(currentBranch, upstream)
+}
+
+// adoptNamesake handles a branch with no upstream that has a namesake on a
+// remote -- what a push without -u leaves behind. It offers to track that
+// namesake and pulls through it on yes. Tracking is its own answer, so a
+// declined integration keeps it, but a pull that fails or is cancelled takes it
+// back. With no namesake there is nothing to offer: errNoUpstream.
+func (p *PullCommand) adoptNamesake(branch string) error {
+	remote, offered, err := p.askNamesake(branch)
+	if err != nil {
+		return err
+	}
+	if !offered {
 		return errNoUpstream
 	}
+	if remote == "" {
+		printLeftUntracked(&p.cmdIO, branch)
+		return nil
+	}
+	return p.trackAndPull(branch, remote)
+}
+
+// askNamesake offers branch's remote namesakes, if it has any, and returns
+// the remote picked, "" on a decline. offered is false when there was nothing
+// to offer. It only reads and asks; nothing is changed.
+func (p *PullCommand) askNamesake(branch string) (remote string, offered bool, err error) {
+	byRemote, err := p.repo().RemoteBranches()
+	if err != nil {
+		return "", false, fmt.Errorf("listing remote branches: %w", err)
+	}
+	remotes := git.NamesakeRemotes(byRemote, branch)
+	if len(remotes) == 0 {
+		return "", false, nil
+	}
+	remote, err = p.pickNamesake(branch, remotes)
+	return remote, true, err
+}
+
+// trackAndPull points the checked-out branch at remote/branch and pulls
+// through it, taking the tracking back if the pull fails or is cancelled.
+func (p *PullCommand) trackAndPull(branch, remote string) error {
+	intr := catchInterrupts()
+	defer intr.stop()
+	track := retargetTracking(&p.cmdIO, remote, branch)
+	if err := track.do(); err != nil {
+		return intr.or(err)
+	}
+	if err := p.pullUpstream(branch, remote+"/"+branch); err != nil {
+		return track.undo(intr.or(err))
+	}
+	return nil
+}
+
+// untrackedNeedsAsking reports whether branch would reach the namesake offer
+// on a pull: no PR metadata to pull through and no upstream configured.
+func untrackedNeedsAsking(r git.Repo, branch string) (bool, error) {
+	if _, ok, err := pr.ReadMeta(r, branch); err != nil || ok {
+		return false, err
+	}
+	remote, err := r.BranchConfigGet(branch, "remote")
+	if err != nil {
+		return false, err
+	}
+	merge, err := r.BranchConfigGet(branch, "merge")
+	if err != nil {
+		return false, err
+	}
+	return remote == "" || merge == "", nil
+}
+
+func printLeftUntracked(c *cmdIO, branch string) {
+	fmt.Fprintf(c.out(), "Left '%s' untracked; nothing pulled.\n", localRef(branch))
+}
+
+// pullNamesakeLeaveLabel is the namesake picker's decline row.
+const pullNamesakeLeaveLabel = "leave untracked"
+
+// pickNamesake asks which remote namesake to track, "" for none. One
+// candidate is a yes/no, several are a picker with a way out.
+func (p *PullCommand) pickNamesake(branch string, remotes []string) (string, error) {
+	if len(remotes) == 1 {
+		ok, err := p.sel().Confirm(fmt.Sprintf("'%s' has no upstream, but '%s/%s' exists. Track it?",
+			localRef(branch), remotes[0], branch), true)
+		if err != nil || !ok {
+			return "", err
+		}
+		return remotes[0], nil
+	}
+	labels := make([]string, 0, len(remotes)+1)
+	for _, remote := range remotes {
+		labels = append(labels, remote+"/"+branch)
+	}
+	labels = append(labels, pullNamesakeLeaveLabel)
+	choice, err := p.sel().Select(fmt.Sprintf("'%s' has no upstream. Track", localRef(branch)), labels)
+	if err != nil || choice == pullNamesakeLeaveLabel {
+		return "", err
+	}
+	for _, remote := range remotes {
+		if choice == remote+"/"+branch {
+			return remote, nil
+		}
+	}
+	return "", fmt.Errorf("unknown namesake: %s", choice)
+}
+
+// pullUpstream fetches upstream and integrates it into the checked-out branch.
+func (p *PullCommand) pullUpstream(currentBranch, upstream string) error {
 	remote, remoteBranch, ok := strings.Cut(upstream, "/")
 	if !ok {
 		return fmt.Errorf("unexpected upstream format: %s", upstream)

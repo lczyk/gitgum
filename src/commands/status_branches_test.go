@@ -11,8 +11,8 @@ import (
 func TestBranchRows(t *testing.T) {
 	t.Parallel()
 	locals := []git.LocalBranch{
-		{Name: "main", Hash: "26c3916", Upstream: "origin/main", Head: true, Subject: "release: v0.17.0"},
-		{Name: "feat", Hash: "abc1234", Upstream: "origin/feat", Track: "[ahead 2, behind 1]", Subject: "subject"},
+		{Name: "main", Hash: "26c3916", Upstream: "origin/main", UpstreamRemote: "origin", Head: true, Subject: "release: v0.17.0"},
+		{Name: "feat", Hash: "abc1234", Upstream: "origin/feat", UpstreamRemote: "origin", Track: "[ahead 2, behind 1]", Subject: "subject"},
 		{Name: "held", Hash: "def5678", WorktreePath: "/wt/held", Subject: "elsewhere"},
 	}
 	rows := branchRows(locals, "", "")
@@ -45,7 +45,7 @@ func TestRenderBranchList_NoColor(t *testing.T) {
 	t.Setenv("NO_COLOR", "1")
 	t.Setenv("FORCE_COLOR", "")
 	got := renderBranchList(branchRows([]git.LocalBranch{
-		{Name: "main", Hash: "26c3916", Upstream: "origin/main", Head: true, Subject: "release: v0.17.0"},
+		{Name: "main", Hash: "26c3916", Upstream: "origin/main", UpstreamRemote: "origin", Head: true, Subject: "release: v0.17.0"},
 		{Name: "feat", Hash: "abc1234", Subject: "subject"},
 	}, "", ""))
 	want := strings.Join([]string{
@@ -119,9 +119,9 @@ func TestFormatBranchRows_DetachedHEAD(t *testing.T) {
 func TestRenderBranchList_MultiRow(t *testing.T) {
 	t.Setenv("FORCE_COLOR", "1")
 	got := renderBranchList(branchRows([]git.LocalBranch{
-		{Name: "main", Hash: "26c3916", Upstream: "origin/main", Head: true, Subject: "release: v0.17.0"},
+		{Name: "main", Hash: "26c3916", Upstream: "origin/main", UpstreamRemote: "origin", Head: true, Subject: "release: v0.17.0"},
 		{Name: "hierarchy-aware-ff", Hash: "e4cee51", Subject: "docs: mark hierarchy-aware ff implemented"},
-		{Name: "some-feature", Hash: "82348bb", Upstream: "origin/some-feature", Track: "[ahead 87]", Subject: "subject"},
+		{Name: "some-feature", Hash: "82348bb", Upstream: "origin/some-feature", UpstreamRemote: "origin", Track: "[ahead 87]", Subject: "subject"},
 	}, "", ""))
 	lines := strings.Split(stripAnsi(got), "\n")
 	assert.Equal(t, lines[0], "* (origin/)main 26c3916")
@@ -138,7 +138,7 @@ func TestRenderBranchList_NormalBranchesQuirk(t *testing.T) {
 	t.Setenv("FORCE_COLOR", "1")
 	t.Setenv("GG_QUIRKS", "normal-branches")
 	got := renderBranchList(branchRows([]git.LocalBranch{
-		{Name: "main", Hash: "26c3916", Upstream: "origin/main", Head: true, Subject: "release: v0.17.0"},
+		{Name: "main", Hash: "26c3916", Upstream: "origin/main", UpstreamRemote: "origin", Head: true, Subject: "release: v0.17.0"},
 		{Name: "a-longer-name", Hash: "abc1234", Subject: "subject"},
 		{Name: "held", Hash: "def5678", WorktreePath: "/wt/held", Subject: "elsewhere"},
 	}, "", ""))

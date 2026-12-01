@@ -37,3 +37,17 @@ func (r Repo) BranchConfigGet(branch, key string) (string, error) {
 	}
 	return stdout, nil
 }
+
+// BranchConfigUnset removes branch.<branch>.<key> from the repo-local config.
+// A key that is already unset is not an error: git exits 5 for it.
+func (r Repo) BranchConfigUnset(branch, key string) error {
+	name := fmt.Sprintf("branch.%s.%s", branch, key)
+	if _, stderr, err := r.runWrite(context.Background(), "config", "--unset", name); err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) && exitErr.ExitCode() == 5 {
+			return nil
+		}
+		return fmt.Errorf("git config --unset %s: %w: %s", name, err, stderr)
+	}
+	return nil
+}

@@ -59,6 +59,40 @@ func TestLocalBranches_LocalUpstreamHasNoRemote(t *testing.T) {
 	assert.Equal(t, feat.Remote(), "")
 }
 
+// A local upstream whose name holds a slash still has no remote half: the
+// "feat" in "feat/base" is part of the branch name, not a remote.
+func TestLocalBranches_SlashedLocalUpstreamHasNoRemote(t *testing.T) {
+	t.Parallel()
+	dir := temp_repo.NewRepo(t)
+	temp_repo.RunGit(t, dir, "branch", "feat/base")
+	temp_repo.RunGit(t, dir, "branch", "child")
+	temp_repo.RunGit(t, dir, "branch", "--set-upstream-to=feat/base", "child")
+
+	branches, err := git.Repo{Dir: dir}.LocalBranches()
+	require.NoError(t, err, "listing local branches")
+
+	child := find(t, branches, "child")
+	assert.Equal(t, child.Upstream, "feat/base")
+	assert.Equal(t, child.Remote(), "")
+	assert.Equal(t, child.UpstreamBranch(), "feat/base")
+}
+
+// The branch half of a remote upstream keeps its own slashes.
+func TestLocalBranches_UpstreamBranchKeepsSlashes(t *testing.T) {
+	t.Parallel()
+	local, _ := temp_repo.NewRepoWithRemote(t)
+	temp_repo.RunGit(t, local, "push", "origin", "HEAD:refs/heads/feat/x")
+	temp_repo.RunGit(t, local, "fetch", "origin")
+	temp_repo.RunGit(t, local, "branch", "--track", "mine", "origin/feat/x")
+
+	branches, err := git.Repo{Dir: local}.LocalBranches()
+	require.NoError(t, err, "listing local branches")
+
+	mine := find(t, branches, "mine")
+	assert.Equal(t, mine.Remote(), "origin")
+	assert.Equal(t, mine.UpstreamBranch(), "feat/x")
+}
+
 // An upstream that was pruned off the remote keeps its config, and git marks
 // it "[gone]" -- the signal gg doctor reports on.
 func TestLocalBranches_GoneUpstream(t *testing.T) {

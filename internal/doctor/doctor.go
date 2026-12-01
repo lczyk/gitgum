@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -58,6 +59,10 @@ type facts struct {
 	branches    []git.LocalBranch
 	branchesErr error
 
+	// remoteBranches is the remote-tracking refs, keyed by remote.
+	remoteBranches    map[string][]string
+	remoteBranchesErr error
+
 	worktrees    []git.Worktree
 	worktreesErr error
 }
@@ -69,9 +74,10 @@ func newFacts(r git.Repo) *facts {
 	f := &facts{urls: map[string]string{}, urlErrs: map[string]error{}}
 
 	var wg sync.WaitGroup
-	wg.Add(3)
+	wg.Add(4)
 	go func() { defer wg.Done(); f.remotes, f.remotesErr = r.GetRemotes() }()
 	go func() { defer wg.Done(); f.branches, f.branchesErr = r.LocalBranches() }()
+	go func() { defer wg.Done(); f.remoteBranches, f.remoteBranchesErr = r.RemoteBranches() }()
 	go func() { defer wg.Done(); f.worktrees, f.worktreesErr = r.Worktrees() }()
 	wg.Wait()
 
@@ -105,6 +111,8 @@ var doctorChecks = []func(*facts) []Finding{
 	checkPRBranchNaming,
 	checkPrunableWorktrees,
 	checkGoneUpstreams,
+	checkUntrackedNamesakes,
+	checkMismatchedUpstreams,
 	checkDuplicateRemotes,
 	checkReservedRemoteNames,
 }
@@ -435,6 +443,84 @@ func checkGoneUpstreams(f *facts) []Finding {
 			Fixes:   []string{"git branch --unset-upstream " + b.Name, "git branch -d " + b.Name}})
 	}
 	return out
+}
+
+// checkUntrackedNamesakes flags branches that track nothing while a remote
+// holds a branch of the same name -- what a push without -u leaves, and why gg
+// pull would report no upstream for a branch with an open PR. One namesake is
+// fixable; several are a warning, since which remote is meant is intent.
+func checkUntrackedNamesakes(f *facts) []Finding {
+	if f.branchesErr != nil {
+		return nil // checkUpstreams surfaces branch-listing failures
+	}
+	if f.remoteBranchesErr != nil {
+		return []Finding{{Check: "untracked-namesake", Severity: SevWarning,
+			Message: fmt.Sprintf("could not list remote branches: %v", f.remoteBranchesErr)}}
+	}
+	var out []Finding
+	for _, b := range f.branches {
+		// a configured remote with an empty short upstream is a narrow fetch
+		// refspec, not a missing upstream.
+		if b.Upstream != "" || b.UpstreamRemote != "" {
+			continue
+		}
+		remotes := git.NamesakeRemotes(f.remoteBranches, b.Name)
+		switch len(remotes) {
+		case 0:
+			continue
+		case 1:
+			out = append(out, Finding{Check: "untracked-namesake", Severity: SevFixable,
+				Message: fmt.Sprintf("branch %q tracks nothing, but %s/%s exists", b.Name, remotes[0], b.Name),
+				Fixes:   []string{setUpstreamFix(remotes[0], b.Name)}})
+		default:
+			out = append(out, Finding{Check: "untracked-namesake", Severity: SevWarning,
+				Message: fmt.Sprintf("branch %q tracks nothing, but exists on several remotes (%s)",
+					b.Name, strings.Join(remotes, ", ")),
+				Fixes: setUpstreamFixes(remotes, b.Name)})
+		}
+	}
+	return out
+}
+
+// checkMismatchedUpstreams flags branches tracking a differently-named remote
+// branch -- typically <remote>/main, inherited from cutting the branch off it
+// -- while a namesake exists on a remote. gg pull then integrates main rather
+// than the branch's own pushed history. A warning, not fixable: tracking main
+// can be deliberate. The namesake on the tracked remote is preferred as the fix.
+func checkMismatchedUpstreams(f *facts) []Finding {
+	if f.branchesErr != nil || f.remoteBranchesErr != nil {
+		return nil // checkUpstreams / checkUntrackedNamesakes surface these
+	}
+	var out []Finding
+	for _, b := range f.branches {
+		remote := b.Remote()
+		if remote == "" || b.UpstreamBranch() == b.Name {
+			continue
+		}
+		remotes := git.NamesakeRemotes(f.remoteBranches, b.Name)
+		if len(remotes) == 0 {
+			continue
+		}
+		if slices.Contains(remotes, remote) {
+			remotes = []string{remote}
+		}
+		out = append(out, Finding{Check: "mismatched-upstream", Severity: SevWarning,
+			Message: fmt.Sprintf("branch %q tracks %s, but %s/%s exists", b.Name, b.Upstream, remotes[0], b.Name),
+			Fixes:   setUpstreamFixes(remotes, b.Name)})
+	}
+	return out
+}
+
+func setUpstreamFix(remote, branch string) string {
+	return fmt.Sprintf("git branch --set-upstream-to=%s/%s %s", remote, branch, branch)
+}
+
+func setUpstreamFixes(remotes []string, branch string) []string {
+	fixes := make([]string, 0, len(remotes))
+	for _, remote := range remotes {
+		fixes = append(fixes, setUpstreamFix(remote, branch))
+	}
+	return fixes
 }
 
 // checkReservedRemoteNames flags a remote named "local". gg names local

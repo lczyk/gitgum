@@ -78,7 +78,7 @@ func (s *SwitchCommand) planRemoteSelection(remote, branch string) (func() error
 	}
 	return func() error {
 		return s.landOn(branch, s.checkoutStep(branch),
-			fmt.Sprintf("Switched to '%s'.", localRef(branch)), s.retargetTracking(remote, branch))
+			fmt.Sprintf("Switched to '%s'.", localRef(branch)), retargetTracking(&s.cmdIO, remote, branch))
 	}, nil
 }
 
@@ -103,51 +103,63 @@ func (s *SwitchCommand) currentUpstreamShort(branch string) string {
 // The previous upstream is restored from the raw branch.<name>.remote /
 // .merge pair rather than via --set-upstream-to, which refuses an upstream
 // whose remote-tracking ref is absent locally (a narrow fetch refspec) --
-// exactly the config that was there a moment ago.
-func (s *SwitchCommand) retargetTracking(remote, branch string) landingStep {
+// exactly the config that was there a moment ago -- or --unset-upstream,
+// which refuses a half-set pair.
+//
+// A failed do restores too when the config moved anyway: a Ctrl-C can land
+// after git wrote it but before git exited.
+func retargetTracking(s *cmdIO, remote, branch string) landingStep {
 	var prevRemote, prevMerge string
-	return landingStep{
-		do: func() error {
-			var err error
-			if prevRemote, err = s.repo().BranchConfigGet(branch, "remote"); err != nil {
+	var undo func(cause error) error
+	do := func() error {
+		var err error
+		if prevRemote, err = s.repo().BranchConfigGet(branch, "remote"); err != nil {
+			return err
+		}
+		if prevMerge, err = s.repo().BranchConfigGet(branch, "merge"); err != nil {
+			return err
+		}
+		if _, stderr, err := s.repo().RunWrite("branch", "--set-upstream-to="+remote+"/"+branch, branch); err != nil {
+			err = fmt.Errorf("setting tracking reference: %w: %s", err, stderr)
+			nowRemote, rerr := s.repo().BranchConfigGet(branch, "remote")
+			nowMerge, merr := s.repo().BranchConfigGet(branch, "merge")
+			if rerr == nil && merr == nil && nowRemote == prevRemote && nowMerge == prevMerge {
 				return err
 			}
-			if prevMerge, err = s.repo().BranchConfigGet(branch, "merge"); err != nil {
-				return err
-			}
-			if _, stderr, err := s.repo().RunWrite("branch", "--set-upstream-to="+remote+"/"+branch, branch); err != nil {
-				return fmt.Errorf("setting tracking reference: %w: %s", err, stderr)
-			}
-			fmt.Fprintf(s.out(), "Set tracking of '%s' to '%s/%s'.\n", localRef(branch), remote, branch)
-			return nil
-		},
-		undo: func(cause error) error {
-			var (
-				rerr error
-				was  string
-			)
-			if prevRemote == "" || prevMerge == "" {
-				was = "no upstream"
-				_, stderr, err := s.repo().RunWrite("branch", "--unset-upstream", branch)
-				if err != nil {
-					rerr = fmt.Errorf("%w: %s", err, stderr)
-				}
+			return undo(err)
+		}
+		fmt.Fprintf(s.out(), "Set tracking of '%s' to '%s/%s'.\n", localRef(branch), remote, branch)
+		return nil
+	}
+	undo = func(cause error) error {
+		var (
+			rerr error
+			was  string
+		)
+		was = "no upstream"
+		if prevRemote != "" && prevMerge != "" {
+			was = "'" + upstreamShort(prevRemote, prevMerge) + "'"
+		}
+		// key by key, so a pair a Ctrl-C left half-written -- or one that was
+		// half-set to begin with -- goes back exactly as it was.
+		for _, kv := range [][2]string{{"remote", prevRemote}, {"merge", prevMerge}} {
+			if kv[1] == "" {
+				rerr = s.repo().BranchConfigUnset(branch, kv[0])
 			} else {
-				was = "'" + upstreamShort(prevRemote, prevMerge) + "'"
-				if err := s.repo().BranchConfigSet(branch, "remote", prevRemote); err != nil {
-					rerr = err
-				} else if err := s.repo().BranchConfigSet(branch, "merge", prevMerge); err != nil {
-					rerr = err
-				}
+				rerr = s.repo().BranchConfigSet(branch, kv[0], kv[1])
 			}
 			if rerr != nil {
-				return fmt.Errorf("%w; restoring the tracking of '%s' to %s failed too (%v)",
-					cause, localRef(branch), was, rerr)
+				break
 			}
-			fmt.Fprintf(s.err(), "Restored the tracking of '%s' to %s.\n", localRef(branch), was)
-			return cause
-		},
+		}
+		if rerr != nil {
+			return fmt.Errorf("%w; restoring the tracking of '%s' to %s failed too (%v)",
+				cause, localRef(branch), was, rerr)
+		}
+		fmt.Fprintf(s.err(), "Restored the tracking of '%s' to %s.\n", localRef(branch), was)
+		return cause
 	}
+	return landingStep{do: do, undo: undo}
 }
 
 // upstreamShort renders a branch.<name>.remote / .merge pair the way gg names
