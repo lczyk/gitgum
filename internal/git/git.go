@@ -150,6 +150,17 @@ func (b LocalBranch) UpstreamBranch() string {
 	return b.Upstream
 }
 
+// NamesakeRemote is the remote whose branch of this same name is the upstream,
+// empty when the branch tracks nothing or a branch of another name -- the
+// <remote>/main it was cut off, say. Only then is the branch one that
+// "(remote/)name" can stand for.
+func (b LocalBranch) NamesakeRemote() string {
+	if remote := b.Remote(); remote != "" && b.Upstream == remote+"/"+b.Name {
+		return remote
+	}
+	return ""
+}
+
 // localBranchFormat names every field any caller of LocalBranches wants. It is
 // one format rather than several because iterating the refs costs the same
 // whichever fields are asked for, while asking twice costs a second walk.

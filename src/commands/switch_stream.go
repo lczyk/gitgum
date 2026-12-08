@@ -55,8 +55,8 @@ func checkedOutSuffix(worktreePath string) string {
 type branchKind int
 
 const (
-	localBranch   branchKind = iota // "local: <branch>", no upstream
-	trackedBranch                   // "local/remote: <remote>/<branch>"
+	localBranch   branchKind = iota // "local: <branch>", not tracking a remote namesake
+	trackedBranch                   // "local/remote: <remote>/<branch>", tracking that namesake
 	remoteBranch                    // "remote: <remote>/<branch>", no local counterpart
 	detachedHead                    // detachedEntry; branch holds the short sha
 )
@@ -257,7 +257,10 @@ func streamLocalBranches(ctx context.Context, r git.Repo, errOut io.Writer, queu
 		if branch == currentBranch && !opts.includeCurrent {
 			continue
 		}
-		tr := local.Remote()
+		// Only a namesake upstream makes a "local/remote" row: the row names
+		// <remote>/<branch>, which a branch tracking one of another name (the
+		// <remote>/main it was cut off) has no claim to, and may not exist.
+		tr := local.NamesakeRemote()
 		var entry branchEntry
 		if tr != "" {
 			// Include the tracking remote in the display so the row is

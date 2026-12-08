@@ -93,6 +93,25 @@ func TestLocalBranches_UpstreamBranchKeepsSlashes(t *testing.T) {
 	assert.Equal(t, mine.UpstreamBranch(), "feat/x")
 }
 
+// NamesakeRemote names the remote only when the upstream is the branch's own
+// name there: a branch cut off origin/main tracks origin, but not a namesake.
+func TestLocalBranches_NamesakeRemote(t *testing.T) {
+	t.Parallel()
+	local, _ := temp_repo.NewRepoWithRemote(t)
+	temp_repo.RunGit(t, local, "branch", "--track", "cut", "origin/main")
+	temp_repo.RunGit(t, local, "branch", "--track", "child", "main")
+	temp_repo.RunGit(t, local, "branch", "bare")
+
+	branches, err := git.Repo{Dir: local}.LocalBranches()
+	require.NoError(t, err, "listing local branches")
+
+	assert.Equal(t, find(t, branches, "main").NamesakeRemote(), "origin")
+	assert.Equal(t, find(t, branches, "cut").Remote(), "origin")
+	assert.Equal(t, find(t, branches, "cut").NamesakeRemote(), "")
+	assert.Equal(t, find(t, branches, "child").NamesakeRemote(), "")
+	assert.Equal(t, find(t, branches, "bare").NamesakeRemote(), "")
+}
+
 // An upstream that was pruned off the remote keeps its config, and git marks
 // it "[gone]" -- the signal gg doctor reports on.
 func TestLocalBranches_GoneUpstream(t *testing.T) {

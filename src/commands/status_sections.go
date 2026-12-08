@@ -195,7 +195,7 @@ func (s *StatusCommand) renderWorktrees(out io.Writer, header func()) error {
 	)
 	tracking := make(map[string]string, len(locals))
 	for _, b := range locals {
-		tracking[b.Name] = b.Remote()
+		tracking[b.Name] = b.NamesakeRemote()
 	}
 
 	color := colorEnabled()

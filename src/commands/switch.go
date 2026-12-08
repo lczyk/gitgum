@@ -17,10 +17,13 @@ type SwitchCommand struct {
 	declinedNamesake bool
 }
 
-// resolveCurrentBranchContext figures out the current branch, its tracking
-// remote, and a human-readable status line for display. In detached HEAD,
-// returns currentBranch="" so downstream branch filters don't match the literal
-// string "HEAD" (which can't be a real branch but is what rev-parse returns).
+// resolveCurrentBranchContext figures out the current branch, the remote
+// holding the namesake it tracks, and a human-readable status line for display.
+// A branch tracking one of another name has no such remote: "(remote/)name"
+// would claim an upstream it does not have, so the line names what it tracks
+// instead. In detached HEAD, returns currentBranch="" so downstream branch
+// filters don't match the literal string "HEAD" (which can't be a real branch
+// but is what rev-parse returns).
 func resolveCurrentBranchContext(r git.Repo) (currentBranch, trackingRemote, statusLine string, err error) {
 	currentBranch, err = r.GetCurrentBranch()
 	if err != nil {
@@ -33,18 +36,19 @@ func resolveCurrentBranchContext(r git.Repo) (currentBranch, trackingRemote, sta
 		return "", "", "Currently in detached HEAD state.", nil
 	}
 
-	trackingRemote, err = r.GetBranchTrackingRemote(currentBranch)
+	remote, upstreamBranch, err := r.GetBranchUpstream(currentBranch)
 	if err != nil {
 		return "", "", "", fmt.Errorf("getting tracking remote: %w", err)
 	}
 
 	branchDisplay := currentBranch
-	switch trackingRemote {
-	case "":
-	case ".": // tracks another local branch: "local" is the remote gg would name
-		branchDisplay = fmt.Sprintf("(local/)%s", currentBranch)
+	switch {
+	case remote == "":
+	case remote != "." && upstreamBranch == currentBranch:
+		trackingRemote = remote
+		branchDisplay = fmt.Sprintf("(%s/)%s", remote, currentBranch)
 	default:
-		branchDisplay = fmt.Sprintf("(%s/)%s", trackingRemote, currentBranch)
+		branchDisplay = fmt.Sprintf("%s (tracks %s)", currentBranch, upstreamShort(remote, upstreamBranch))
 	}
 	return currentBranch, trackingRemote, "Current branch is: " + branchDisplay, nil
 }

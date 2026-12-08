@@ -121,8 +121,14 @@ func (d *DeleteCommand) deleteLocal(branch string) error {
 		}
 	}
 
-	// non-fatal: skip remote deletion if upstream lookup fails
+	// non-fatal: skip remote deletion if upstream lookup fails. Only the
+	// branch's remote namesake is offered: an upstream of another name -- the
+	// <remote>/main it was cut off, or a local branch -- is not this branch's
+	// to delete.
 	remoteName, remoteBranchName, _ := d.repo().GetBranchUpstream(branch)
+	if remoteName == "." || remoteBranchName != branch {
+		remoteName = ""
+	}
 
 	needsToDeleteRemote := false
 

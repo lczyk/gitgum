@@ -123,9 +123,8 @@ func TestApplySelection_LocalRemoteSlashBranch(t *testing.T) {
 func TestStreamBranches_LocalRemoteIncludesRemote(t *testing.T) {
 	t.Parallel()
 	local, _ := temp_repo.NewRepoWithRemote(t)
-	temp_repo.RunGit(t, local, "fetch", "origin")
 	temp_repo.RunGit(t, local, "branch", "feature")
-	temp_repo.RunGit(t, local, "branch", "--set-upstream-to=origin/main", "feature")
+	temp_repo.RunGit(t, local, "push", "-u", "origin", "feature")
 
 	r := git.Repo{Dir: local}
 	remotes, err := r.GetRemotes()
@@ -149,6 +148,49 @@ func TestStreamBranches_LocalRemoteIncludesRemote(t *testing.T) {
 	}
 	require.That(t, feature != "", "feature branch tracking origin should appear")
 	assert.Equal(t, feature, "local/remote: origin/feature")
+}
+
+// A branch tracking one of another name is a plain "local:" row: a
+// "local/remote: origin/feature" row would name a remote branch it does not
+// track, and that need not exist.
+func TestStreamBranches_ForeignUpstreamIsLocalRow(t *testing.T) {
+	t.Parallel()
+	local, _ := temp_repo.NewRepoWithRemote(t)
+	temp_repo.RunGit(t, local, "branch", "--track", "feature", "origin/main")
+
+	r := git.Repo{Dir: local}
+	remotes, err := r.GetRemotes()
+	require.NoError(t, err)
+	src := streamBranches(context.Background(), r, &bytes.Buffer{}, "main", "origin", remotes, branchStreamOpts{})
+
+	rows := rowsWhenDone(t, src)
+	assert.That(t, slices.Contains(rows, "local: feature"), "rows: ", rows)
+	assert.That(t, !slices.Contains(rows, "local/remote: origin/feature"), "rows: ", rows)
+}
+
+// The status line writes "(remote/)name" only for a namesake upstream, and the
+// remote it returns is that one. An upstream of another name is spelled out.
+func TestResolveCurrentBranchContext_Upstreams(t *testing.T) {
+	t.Parallel()
+	local, _ := temp_repo.NewRepoWithRemote(t)
+	r := git.Repo{Dir: local}
+
+	_, trackingRemote, statusLine, err := resolveCurrentBranchContext(r)
+	require.NoError(t, err)
+	assert.Equal(t, trackingRemote, "origin")
+	assert.Equal(t, statusLine, "Current branch is: (origin/)main")
+
+	temp_repo.RunGit(t, local, "checkout", "-b", "feat", "--track", "origin/main")
+	_, trackingRemote, statusLine, err = resolveCurrentBranchContext(r)
+	require.NoError(t, err)
+	assert.Equal(t, trackingRemote, "")
+	assert.Equal(t, statusLine, "Current branch is: feat (tracks origin/main)")
+
+	temp_repo.RunGit(t, local, "checkout", "-b", "child", "--track", "feat")
+	_, trackingRemote, statusLine, err = resolveCurrentBranchContext(r)
+	require.NoError(t, err)
+	assert.Equal(t, trackingRemote, "")
+	assert.Equal(t, statusLine, "Current branch is: child (tracks local/feat)")
 }
 
 func TestResolveCurrentBranchContext_OnBranch(t *testing.T) {

@@ -90,7 +90,7 @@ func containingRefs(r git.Repo, head string, locals []git.LocalBranch) []headRef
 	)
 	tracking := make(map[string]string, len(locals))
 	for _, b := range locals {
-		tracking[b.Name] = b.Remote()
+		tracking[b.Name] = b.NamesakeRemote()
 	}
 
 	var refs []headRef

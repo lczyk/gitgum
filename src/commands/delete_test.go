@@ -53,6 +53,38 @@ func TestDeleteCommand_DeletesPickedBranch(t *testing.T) {
 	assert.Equal(t, len(stub.confirmCalls), 0)
 }
 
+// A branch tracking its remote namesake offers to delete that too.
+func TestDeleteCommand_OffersNamesakeUpstream(t *testing.T) {
+	t.Parallel()
+	local, _ := temp_repo.NewRepoWithRemote(t)
+	temp_repo.RunGit(t, local, "branch", "feature")
+	temp_repo.RunGit(t, local, "push", "-u", "origin", "feature")
+
+	stub := &stubSelector{confirmAnswers: []bool{false}}
+	cmd := &DeleteCommand{cmdIO: cmdIO{Out: &strings.Builder{}, UI: stub, Repo: git.Repo{Dir: local}}}
+	require.NoError(t, cmd.deleteLocal("feature"))
+
+	require.Equal(t, len(stub.confirmCalls), 1)
+	assert.ContainsString(t, stub.confirmCalls[0].Prompt, "'local/feature' is tracking 'origin/feature'")
+}
+
+// A branch tracking one of another name -- the origin/main it was cut off --
+// must never offer that branch for deletion: it is not this branch's.
+func TestDeleteCommand_ForeignUpstreamNotOffered(t *testing.T) {
+	t.Parallel()
+	local, _ := temp_repo.NewRepoWithRemote(t)
+	temp_repo.RunGit(t, local, "branch", "--track", "feature", "origin/main")
+	temp_repo.RunGit(t, local, "branch", "--track", "child", "feature")
+
+	for _, branch := range []string{"child", "feature"} {
+		stub := &stubSelector{}
+		cmd := &DeleteCommand{cmdIO: cmdIO{Out: &strings.Builder{}, UI: stub, Repo: git.Repo{Dir: local}}}
+		require.NoError(t, cmd.deleteLocal(branch))
+		assert.Equal(t, len(stub.confirmCalls), 0, branch)
+	}
+	assert.That(t, git.Repo{Dir: local}.RefExists("origin/main"), "origin/main must survive")
+}
+
 // Deleting a remote branch the remote does not have is a real refusal from
 // git, and the wrapped error has to surface rather than reading as success.
 func TestDeleteCommand_RemoteDeleteFailureSurfaces(t *testing.T) {

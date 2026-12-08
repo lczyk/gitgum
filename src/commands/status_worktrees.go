@@ -23,7 +23,7 @@ func remoteSlashBranch(remote, branch string, color bool) string {
 
 // worktreeBranchDisplay renders the checked-out ref of a worktree in the same
 // shape `gg switch` uses for its status line: "(remote/)branch" when the
-// branch tracks a remote, bare branch name otherwise, "(detached HEAD)" /
+// branch tracks its namesake there, bare branch name otherwise, "(detached HEAD)" /
 // "(bare)" for the special states.
 func worktreeBranchDisplay(wt git.Worktree, trackingRemote string, color bool) string {
 	switch {
