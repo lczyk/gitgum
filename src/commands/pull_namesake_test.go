@@ -333,3 +333,323 @@ func TestRetargetTracking_UndoRestoresHalfSetPair(t *testing.T) {
 	assert.ErrorIs(t, step.undo(cause), cause)
 	assert.Equal(t, trackingConfig(t, local, "feat"), "origin ")
 }
+
+// foreignPushed leaves local on a branch "feat" that tracks origin/main -- as
+// git sets it when a branch is cut off a remote-tracking ref -- and was pushed
+// to origin without -u, so origin/feat exists but is not what feat tracks.
+// Returns the local dir, the bare remote and feat's local tip.
+func foreignPushed(t *testing.T) (local, remote, tip string) {
+	t.Helper()
+	local, remote, tip = untrackedPushed(t)
+	temp_repo.RunGit(t, local, "branch", "--set-upstream-to=origin/main", "feat")
+	return local, remote, tip
+}
+
+// foreignUnpushed is foreignPushed without the push: feat tracks origin/main
+// and has no namesake anywhere.
+func foreignUnpushed(t *testing.T) (local, remote, tip string) {
+	t.Helper()
+	local, remote = temp_repo.NewRepoWithRemote(t)
+	temp_repo.RunGit(t, local, "checkout", "-b", "feat", "--track", "origin/main")
+	temp_repo.CreateCommit(t, local, "feat.txt", "x", "feat: local work")
+	return local, remote, headIn(t, local)
+}
+
+// A foreign upstream with a namesake, yes: the branch is retargeted to the
+// namesake and pulls through it, never touching what it tracked before.
+func TestPullCommand_ForeignRetargetAndPull(t *testing.T) {
+	t.Parallel()
+	local, remote, _ := foreignPushed(t)
+	advanceRemote(t, remote, "main.txt", "m", "feat: main moves on")
+	newTip := advanceRemoteBranch(t, remote, "feat")
+
+	var buf strings.Builder
+	stub := &stubSelector{confirmAnswers: []bool{true}}
+	cmd := &PullCommand{cmdIO: cmdIO{Out: &buf, UI: stub, Repo: git.Repo{Dir: local}}}
+	require.NoError(t, cmd.Execute(nil))
+
+	require.Equal(t, len(stub.confirmCalls), 1)
+	assert.Equal(t, stub.confirmCalls[0].Prompt,
+		"'local/feat' tracks 'origin/main', but 'origin/feat' exists. Track it instead?")
+	assert.That(t, stub.confirmCalls[0].DefaultYes, "retarget to the namesake must default to yes")
+	assert.Equal(t, len(stub.selectCalls), 0, "a fast-forward onto the namesake asks nothing more")
+	assert.Equal(t, trackingConfig(t, local, "feat"), "origin refs/heads/feat")
+	assert.Equal(t, headIn(t, local), newTip)
+	assert.ContainsString(t, buf.String(), "Pulled 'origin/feat'")
+}
+
+// A foreign upstream with a namesake, no: a decline -- exit 0, tracking kept,
+// and the foreign upstream is not pulled either.
+func TestPullCommand_ForeignDeclined(t *testing.T) {
+	t.Parallel()
+	local, remote, tip := foreignPushed(t)
+	advanceRemote(t, remote, "main.txt", "m", "feat: main moves on")
+
+	var buf strings.Builder
+	stub := &stubSelector{confirmAnswers: []bool{false}}
+	cmd := &PullCommand{cmdIO: cmdIO{Out: &buf, UI: stub, Repo: git.Repo{Dir: local}}}
+	require.NoError(t, cmd.Execute(nil))
+
+	assert.ContainsString(t, buf.String(), "Left 'local/feat' tracking 'origin/main'; nothing pulled.")
+	assert.Equal(t, trackingConfig(t, local, "feat"), "origin refs/heads/main")
+	assert.Equal(t, headIn(t, local), tip)
+	assert.Equal(t, len(stub.selectCalls), 0)
+}
+
+// A foreign upstream with a namesake, Esc: a cancel, nothing changed.
+func TestPullCommand_ForeignCancelled(t *testing.T) {
+	t.Parallel()
+	local, _, tip := foreignPushed(t)
+
+	stub := &stubSelector{confirmErrs: []error{ui.ErrCancelled}}
+	cmd := &PullCommand{cmdIO: cmdIO{UI: stub, Repo: git.Repo{Dir: local}}}
+	assert.ErrorIs(t, cmd.Execute(nil), ui.ErrCancelled)
+
+	assert.Equal(t, trackingConfig(t, local, "feat"), "origin refs/heads/main")
+	assert.Equal(t, headIn(t, local), tip)
+}
+
+// A foreign upstream with no namesake anywhere is no upstream to gg: a
+// reported failure naming what is tracked, with nothing asked and the foreign
+// branch not integrated.
+func TestPullCommand_ForeignNoNamesake(t *testing.T) {
+	t.Parallel()
+	local, remote, tip := foreignUnpushed(t)
+	advanceRemote(t, remote, "main.txt", "m", "feat: main moves on")
+
+	stub := &stubSelector{}
+	cmd := &PullCommand{cmdIO: cmdIO{Out: &strings.Builder{}, UI: stub, Repo: git.Repo{Dir: local}}}
+	err := cmd.Execute(nil)
+	assert.Error(t, err, assert.AnyError)
+	assert.ContainsString(t, err.Error(), "nothing to pull: 'local/feat' tracks 'origin/main', not a branch of its own name")
+
+	assert.Equal(t, len(stub.confirmCalls)+len(stub.selectCalls), 0)
+	assert.Equal(t, trackingConfig(t, local, "feat"), "origin refs/heads/main")
+	assert.Equal(t, headIn(t, local), tip)
+}
+
+// A branch tracking another local branch has a foreign upstream too.
+func TestPullCommand_ForeignLocalUpstream(t *testing.T) {
+	t.Parallel()
+	local, _ := temp_repo.NewRepoWithRemote(t)
+	temp_repo.RunGit(t, local, "checkout", "-b", "feat", "--track", "main")
+
+	cmd := &PullCommand{cmdIO: cmdIO{Out: &strings.Builder{}, UI: &stubSelector{}, Repo: git.Repo{Dir: local}}}
+	err := cmd.Execute(nil)
+	assert.Error(t, err, assert.AnyError)
+	assert.ContainsString(t, err.Error(), "'local/feat' tracks 'local/main', not a branch of its own name")
+}
+
+// forkNamesake pushes local's feat to a second remote "fork", so feat has a
+// namesake on two remotes.
+func forkNamesake(t *testing.T, local string) {
+	t.Helper()
+	forkBare := t.TempDir()
+	temp_repo.RunGit(t, forkBare, "init", "--bare")
+	temp_repo.RunGit(t, local, "remote", "add", "fork", forkBare)
+	temp_repo.RunGit(t, local, "push", "fork", "feat")
+}
+
+// A foreign upstream with namesakes on several remotes: a picker led by the
+// namesake on the remote already tracked, with a row that keeps things as they
+// are.
+func TestPullCommand_ForeignSeveralPicked(t *testing.T) {
+	t.Parallel()
+	local, _, _ := foreignPushed(t)
+	forkNamesake(t, local)
+
+	stub := &stubSelector{selectAnswers: []string{"fork/feat"}}
+	cmd := &PullCommand{cmdIO: cmdIO{Out: &strings.Builder{}, UI: stub, Repo: git.Repo{Dir: local}}}
+	require.NoError(t, cmd.Execute(nil))
+
+	require.Equal(t, len(stub.selectCalls), 1)
+	assert.Equal(t, stub.selectCalls[0].Prompt, "'local/feat' tracks 'origin/main'. Track instead")
+	assert.EqualArrays(t, stub.selectCalls[0].Options, []string{"origin/feat", "fork/feat", "keep 'origin/main'"})
+	assert.Equal(t, trackingConfig(t, local, "feat"), "fork refs/heads/feat")
+}
+
+// Several namesakes, the keep row: a decline.
+func TestPullCommand_ForeignSeveralKept(t *testing.T) {
+	t.Parallel()
+	local, _, tip := foreignPushed(t)
+	forkNamesake(t, local)
+
+	var buf strings.Builder
+	stub := &stubSelector{selectAnswers: []string{"keep 'origin/main'"}}
+	cmd := &PullCommand{cmdIO: cmdIO{Out: &buf, UI: stub, Repo: git.Repo{Dir: local}}}
+	require.NoError(t, cmd.Execute(nil))
+
+	assert.ContainsString(t, buf.String(), "Left 'local/feat' tracking 'origin/main'; nothing pulled.")
+	assert.Equal(t, trackingConfig(t, local, "feat"), "origin refs/heads/main")
+	assert.Equal(t, headIn(t, local), tip)
+}
+
+// Yes, then the fetch fails: the retarget is taken back, so the branch ends
+// tracking what it started on.
+func TestPullCommand_ForeignFetchFailRollsBack(t *testing.T) {
+	t.Parallel()
+	local, _, tip := foreignPushed(t)
+	temp_repo.RunGit(t, local, "remote", "set-url", "origin", t.TempDir()+"/missing")
+
+	var errBuf strings.Builder
+	stub := &stubSelector{confirmAnswers: []bool{true}}
+	cmd := &PullCommand{cmdIO: cmdIO{Out: &strings.Builder{}, Err: &errBuf, UI: stub, Repo: git.Repo{Dir: local}}}
+	assert.Error(t, cmd.Execute(nil), assert.AnyError)
+
+	assert.Equal(t, trackingConfig(t, local, "feat"), "origin refs/heads/main")
+	assert.Equal(t, headIn(t, local), tip)
+	assert.ContainsString(t, errBuf.String(), "Restored the tracking of 'local/feat' to 'origin/main'")
+}
+
+// Yes, then Esc at the diverged-mode picker: a cancel, so the retarget made a
+// moment earlier is taken back too.
+func TestPullCommand_ForeignModeCancelRollsBack(t *testing.T) {
+	t.Parallel()
+	local, remote, _ := foreignPushed(t)
+	advanceRemoteBranch(t, remote, "feat")
+	temp_repo.CreateCommit(t, local, "more.txt", "z", "feat: more local work")
+	tip := headIn(t, local)
+
+	stub := &stubSelector{confirmAnswers: []bool{true}, selectErrs: []error{ui.ErrCancelled}}
+	cmd := &PullCommand{cmdIO: cmdIO{Out: &strings.Builder{}, Err: &strings.Builder{}, UI: stub, Repo: git.Repo{Dir: local}}}
+	assert.ErrorIs(t, cmd.Execute(nil), ui.ErrCancelled)
+
+	require.Equal(t, len(stub.selectCalls), 1)
+	assert.ContainsString(t, stub.selectCalls[0].Prompt, "Integrate 'origin/feat' into 'local/feat'")
+	assert.Equal(t, trackingConfig(t, local, "feat"), "origin refs/heads/main")
+	assert.Equal(t, headIn(t, local), tip)
+}
+
+// switch asks about a foreign upstream's namesake while planning, before the
+// checkout, and the landing then retargets and pulls through the namesake.
+func TestSwitch_ForeignAskedBeforeCheckout(t *testing.T) {
+	t.Parallel()
+	local, remote, _ := foreignPushed(t)
+	advanceRemote(t, remote, "main.txt", "m", "feat: main moves on")
+	newTip := advanceRemoteBranch(t, remote, "feat")
+	temp_repo.RunGit(t, local, "checkout", "main")
+
+	stub := &stubSelector{confirmAnswers: []bool{true}}
+	s := &SwitchCommand{cmdIO: cmdIO{Out: &strings.Builder{}, UI: stub, Repo: git.Repo{Dir: local}}}
+	act, err := s.planSelection(trackedPick("origin", "feat"))
+	require.NoError(t, err)
+
+	require.Equal(t, len(stub.confirmCalls), 1)
+	assert.ContainsString(t, stub.confirmCalls[0].Prompt, "tracks 'origin/main', but 'origin/feat' exists")
+	assert.Equal(t, currentBranchIn(t, local), "main")
+	assert.Equal(t, trackingConfig(t, local, "feat"), "origin refs/heads/main")
+
+	require.NoError(t, act())
+	assert.Equal(t, currentBranchIn(t, local), "feat")
+	assert.Equal(t, trackingConfig(t, local, "feat"), "origin refs/heads/feat")
+	assert.Equal(t, headIn(t, local), newTip)
+	assert.Equal(t, len(stub.confirmCalls)+len(stub.selectCalls), 1, "nothing more is asked")
+}
+
+// Declined at planning: the switch still lands, tracking kept, and the foreign
+// upstream is not pulled.
+func TestSwitch_ForeignDeclined(t *testing.T) {
+	t.Parallel()
+	local, remote, tip := foreignPushed(t)
+	advanceRemote(t, remote, "main.txt", "m", "feat: main moves on")
+	temp_repo.RunGit(t, local, "checkout", "main")
+
+	var buf strings.Builder
+	stub := &stubSelector{confirmAnswers: []bool{false}}
+	s := &SwitchCommand{cmdIO: cmdIO{Out: &buf, UI: stub, Repo: git.Repo{Dir: local}}}
+	require.NoError(t, s.applySelection(trackedPick("origin", "feat")))
+
+	assert.Equal(t, currentBranchIn(t, local), "feat")
+	assert.Equal(t, trackingConfig(t, local, "feat"), "origin refs/heads/main")
+	assert.Equal(t, headIn(t, local), tip)
+	assert.ContainsString(t, buf.String(), "Left 'local/feat' tracking 'origin/main'; nothing pulled.")
+	assert.Equal(t, len(stub.selectCalls), 0)
+}
+
+// Esc at the question cancels the switch with nothing done.
+func TestSwitch_ForeignCancelled(t *testing.T) {
+	t.Parallel()
+	local, _, _ := foreignPushed(t)
+	temp_repo.RunGit(t, local, "checkout", "main")
+
+	stub := &stubSelector{confirmErrs: []error{ui.ErrCancelled}}
+	s := &SwitchCommand{cmdIO: cmdIO{Out: &strings.Builder{}, UI: stub, Repo: git.Repo{Dir: local}}}
+	_, err := s.planSelection(trackedPick("origin", "feat"))
+	assert.ErrorIs(t, err, ui.ErrCancelled)
+
+	assert.Equal(t, currentBranchIn(t, local), "main")
+	assert.Equal(t, trackingConfig(t, local, "feat"), "origin refs/heads/main")
+}
+
+// A foreign upstream with no namesake: the switch lands, asks nothing and
+// leaves the foreign branch alone, saying why.
+func TestSwitch_ForeignNoNamesakeBenign(t *testing.T) {
+	t.Parallel()
+	local, remote, tip := foreignUnpushed(t)
+	advanceRemote(t, remote, "main.txt", "m", "feat: main moves on")
+	temp_repo.RunGit(t, local, "checkout", "main")
+
+	var buf strings.Builder
+	stub := &stubSelector{}
+	s := &SwitchCommand{cmdIO: cmdIO{Out: &buf, UI: stub, Repo: git.Repo{Dir: local}}}
+	require.NoError(t, s.applySelection(trackedPick("origin", "feat")))
+
+	assert.Equal(t, currentBranchIn(t, local), "feat")
+	assert.Equal(t, headIn(t, local), tip)
+	assert.Equal(t, len(stub.confirmCalls)+len(stub.selectCalls), 0)
+	assert.ContainsString(t, buf.String(), "'local/feat' tracks 'origin/main', not a branch of its own name; nothing to pull.")
+}
+
+// Yes, then the pull's fetch fails: the retarget and the checkout are both
+// taken back.
+func TestSwitch_ForeignFetchFailRollsBack(t *testing.T) {
+	t.Parallel()
+	local, _, _ := foreignPushed(t)
+	temp_repo.RunGit(t, local, "checkout", "main")
+	temp_repo.RunGit(t, local, "remote", "set-url", "origin", t.TempDir()+"/missing")
+
+	stub := &stubSelector{confirmAnswers: []bool{true}}
+	s := &SwitchCommand{cmdIO: cmdIO{Out: &strings.Builder{}, Err: &strings.Builder{}, UI: stub, Repo: git.Repo{Dir: local}}}
+	assert.Error(t, s.applySelection(trackedPick("origin", "feat")), assert.AnyError)
+
+	assert.Equal(t, currentBranchIn(t, local), "main")
+	assert.Equal(t, trackingConfig(t, local, "feat"), "origin refs/heads/main")
+}
+
+// The HEAD row asks about a foreign upstream while planning too, then
+// retargets and pulls in place.
+func TestSwitch_CurrentRowForeign(t *testing.T) {
+	t.Parallel()
+	local, remote, _ := foreignPushed(t)
+	newTip := advanceRemoteBranch(t, remote, "feat")
+
+	stub := &stubSelector{confirmAnswers: []bool{true}}
+	s := &SwitchCommand{cmdIO: cmdIO{Out: &strings.Builder{}, UI: stub, Repo: git.Repo{Dir: local}}}
+	act, err := s.planSelection(branchPick{kind: trackedBranch, remote: "origin", branch: "feat", current: true})
+	require.NoError(t, err)
+	require.Equal(t, len(stub.confirmCalls), 1)
+	assert.Equal(t, trackingConfig(t, local, "feat"), "origin refs/heads/main")
+
+	require.NoError(t, act())
+	assert.Equal(t, trackingConfig(t, local, "feat"), "origin refs/heads/feat")
+	assert.Equal(t, headIn(t, local), newTip)
+}
+
+// Picking the remote namesake's own row names the upstream outright: a branch
+// tracking something else on that same remote is retargeted, not left to pull
+// nothing.
+func TestSwitch_RemoteRowRetargetsForeign(t *testing.T) {
+	t.Parallel()
+	local, remote, _ := foreignPushed(t)
+	newTip := advanceRemoteBranch(t, remote, "feat")
+	temp_repo.RunGit(t, local, "checkout", "main")
+
+	stub := &stubSelector{}
+	s, out, _ := newSwitch(local, stub)
+	require.NoError(t, s.applySelection(remotePick("origin", "feat")))
+
+	assert.Equal(t, len(stub.confirmCalls)+len(stub.selectCalls), 0)
+	assert.Equal(t, trackingConfig(t, local, "feat"), "origin refs/heads/feat")
+	assert.Equal(t, headIn(t, local), newTip)
+	assert.ContainsString(t, out.String(), "Set tracking of 'local/feat' to 'origin/feat'.")
+}

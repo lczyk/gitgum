@@ -3,6 +3,7 @@ package commands
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/lczyk/gitgum/internal/git"
@@ -11,8 +12,9 @@ import (
 
 type PullCommand struct {
 	cmdIO
-	// noNamesakeOffer leaves an untracked branch as errNoUpstream rather than
-	// offering its remote namesake, for a caller that asked before mutating.
+	// noNamesakeOffer leaves a branch with no upstream of its own as
+	// errNoUpstream rather than offering its remote namesake, for a caller that
+	// asked before mutating.
 	noNamesakeOffer bool
 }
 
@@ -28,10 +30,73 @@ var pullModes = []git.PullMode{git.PullRebase, git.PullMerge, git.PullReset}
 const pullLeaveLabel = "leave as is"
 
 // errNoUpstream is the sentinel pullBranch returns when a non-PR branch has no
-// upstream. The `gg pull` command turns it into a user-facing error; `gg switch`
-// (which pulls after landing on a branch) treats it as benign -- a local-only
-// branch simply has nothing to pull.
+// upstream of its own. The `gg pull` command turns it into a user-facing error;
+// `gg switch` (which pulls after landing on a branch) treats it as benign -- a
+// local-only branch simply has nothing to pull.
 var errNoUpstream = errors.New("no upstream configured")
+
+// foreignUpstreamError is errNoUpstream for a branch that does track something,
+// only not a remote branch of its own name -- typically <remote>/main, adopted
+// by git from the start point the branch was cut off. gg never pulls through
+// such an upstream: that would integrate another branch's history.
+type foreignUpstreamError struct{ tracks string }
+
+func (e *foreignUpstreamError) Error() string {
+	return fmt.Sprintf("tracks '%s', not a branch of its own name", e.tracks)
+}
+
+func (e *foreignUpstreamError) Is(target error) bool { return target == errNoUpstream }
+
+// foreignTracks is what a foreignUpstreamError says the branch tracks, "" for
+// any other error.
+func foreignTracks(err error) string {
+	var foreign *foreignUpstreamError
+	if errors.As(err, &foreign) {
+		return foreign.tracks
+	}
+	return ""
+}
+
+// upstreamConfig is a branch's raw branch.<name>.remote / .merge pair. It is
+// read from config rather than resolved through @{u}, so a narrow fetch refspec
+// does not hide an upstream.
+type upstreamConfig struct{ remote, merge string }
+
+func readUpstreamConfig(r git.Repo, branch string) (upstreamConfig, error) {
+	remote, err := r.BranchConfigGet(branch, "remote")
+	if err != nil {
+		return upstreamConfig{}, err
+	}
+	merge, err := r.BranchConfigGet(branch, "merge")
+	if err != nil {
+		return upstreamConfig{}, err
+	}
+	return upstreamConfig{remote: remote, merge: merge}, nil
+}
+
+func (u upstreamConfig) none() bool { return u.remote == "" || u.merge == "" }
+
+// own reports whether the upstream is branch's namesake on a remote -- the only
+// upstream gg pulls through.
+func (u upstreamConfig) own(branch string) bool {
+	return !u.none() && u.remote != "." && u.merge == "refs/heads/"+branch
+}
+
+// tracks names the upstream the way gg names branches, "" when there is none.
+func (u upstreamConfig) tracks() string {
+	if u.none() {
+		return ""
+	}
+	return upstreamShort(u.remote, u.merge)
+}
+
+// noUpstream is the error for a branch whose upstream is not its own.
+func (u upstreamConfig) noUpstream() error {
+	if u.none() {
+		return errNoUpstream
+	}
+	return &foreignUpstreamError{tracks: u.tracks()}
+}
 
 func (p *PullCommand) Execute(args []string) error {
 	if err := p.repo().CheckInRepo(); err != nil {
@@ -44,6 +109,9 @@ func (p *PullCommand) Execute(args []string) error {
 	}
 
 	err = p.pullBranch(currentBranch)
+	if tracks := foreignTracks(err); tracks != "" {
+		return fmt.Errorf("nothing to pull: '%s' %w", localRef(currentBranch), err)
+	}
 	if errors.Is(err, errNoUpstream) {
 		return fmt.Errorf("no upstream configured for '%s'", localRef(currentBranch))
 	}
@@ -53,8 +121,8 @@ func (p *PullCommand) Execute(args []string) error {
 // pullBranch fetches and integrates the currently checked-out branch. It is the
 // reusable core behind both `gg pull` and `gg switch`'s post-checkout update.
 // The branch must already be checked out (git ops act on the working tree).
-// Returns errNoUpstream for a non-PR branch with no upstream, leaving the
-// caller to decide whether that's an error.
+// Returns errNoUpstream for a non-PR branch with no upstream of its own, leaving
+// the caller to decide whether that's an error.
 func (p *PullCommand) pullBranch(currentBranch string) error {
 	// A checkout-pr branch has no normal upstream -- it mirrors a PR ref that
 	// git can't track. Re-fetch that ref instead of erroring on "no upstream".
@@ -64,34 +132,39 @@ func (p *PullCommand) pullBranch(currentBranch string) error {
 		return p.pullPR(currentBranch, meta)
 	}
 
+	cfg, err := readUpstreamConfig(p.repo(), currentBranch)
+	if err != nil {
+		return fmt.Errorf("getting upstream: %w", err)
+	}
+	if !cfg.own(currentBranch) {
+		if p.noNamesakeOffer {
+			return cfg.noUpstream()
+		}
+		return p.adoptNamesake(currentBranch, cfg)
+	}
 	upstream, err := p.repo().GetCurrentBranchUpstream()
 	if err != nil {
 		return fmt.Errorf("getting upstream: %w", err)
 	}
-	if upstream == "" {
-		if p.noNamesakeOffer {
-			return errNoUpstream
-		}
-		return p.adoptNamesake(currentBranch)
-	}
 	return p.pullUpstream(currentBranch, upstream)
 }
 
-// adoptNamesake handles a branch with no upstream that has a namesake on a
-// remote -- what a push without -u leaves behind. It offers to track that
+// adoptNamesake handles a branch whose upstream is not its own (cfg) but that
+// has a namesake on a remote -- what a push without -u leaves behind, or a
+// branch cut off <remote>/main and pushed since. It offers to track that
 // namesake and pulls through it on yes. Tracking is its own answer, so a
 // declined integration keeps it, but a pull that fails or is cancelled takes it
 // back. With no namesake there is nothing to offer: errNoUpstream.
-func (p *PullCommand) adoptNamesake(branch string) error {
-	remote, offered, err := p.askNamesake(branch)
+func (p *PullCommand) adoptNamesake(branch string, cfg upstreamConfig) error {
+	remote, offered, err := p.askNamesake(branch, cfg)
 	if err != nil {
 		return err
 	}
 	if !offered {
-		return errNoUpstream
+		return cfg.noUpstream()
 	}
 	if remote == "" {
-		printLeftUntracked(&p.cmdIO, branch)
+		printLeft(&p.cmdIO, branch, cfg.tracks())
 		return nil
 	}
 	return p.trackAndPull(branch, remote)
@@ -100,7 +173,7 @@ func (p *PullCommand) adoptNamesake(branch string) error {
 // askNamesake offers branch's remote namesakes, if it has any, and returns
 // the remote picked, "" on a decline. offered is false when there was nothing
 // to offer. It only reads and asks; nothing is changed.
-func (p *PullCommand) askNamesake(branch string) (remote string, offered bool, err error) {
+func (p *PullCommand) askNamesake(branch string, cfg upstreamConfig) (remote string, offered bool, err error) {
 	byRemote, err := p.repo().RemoteBranches()
 	if err != nil {
 		return "", false, fmt.Errorf("listing remote branches: %w", err)
@@ -109,7 +182,11 @@ func (p *PullCommand) askNamesake(branch string) (remote string, offered bool, e
 	if len(remotes) == 0 {
 		return "", false, nil
 	}
-	remote, err = p.pickNamesake(branch, remotes)
+	// The namesake on the remote already tracked is the likeliest one meant.
+	if i := slices.Index(remotes, cfg.remote); i > 0 {
+		remotes = slices.Concat([]string{cfg.remote}, remotes[:i], remotes[i+1:])
+	}
+	remote, err = p.pickNamesake(branch, remotes, cfg)
 	return remote, true, err
 }
 
@@ -128,36 +205,47 @@ func (p *PullCommand) trackAndPull(branch, remote string) error {
 	return nil
 }
 
-// untrackedNeedsAsking reports whether branch would reach the namesake offer
-// on a pull: no PR metadata to pull through and no upstream configured.
-func untrackedNeedsAsking(r git.Repo, branch string) (bool, error) {
+// needsNamesakeOffer reports whether branch would reach the namesake offer on
+// a pull -- no PR metadata to pull through and an upstream that is not its
+// own -- along with the upstream config the offer is worded from.
+func needsNamesakeOffer(r git.Repo, branch string) (bool, upstreamConfig, error) {
 	if _, ok, err := pr.ReadMeta(r, branch); err != nil || ok {
-		return false, err
+		return false, upstreamConfig{}, err
 	}
-	remote, err := r.BranchConfigGet(branch, "remote")
+	cfg, err := readUpstreamConfig(r, branch)
 	if err != nil {
-		return false, err
+		return false, upstreamConfig{}, err
 	}
-	merge, err := r.BranchConfigGet(branch, "merge")
-	if err != nil {
-		return false, err
-	}
-	return remote == "" || merge == "", nil
+	return !cfg.own(branch), cfg, nil
 }
 
-func printLeftUntracked(c *cmdIO, branch string) {
-	fmt.Fprintf(c.out(), "Left '%s' untracked; nothing pulled.\n", localRef(branch))
+// printLeft reports a declined namesake offer: the branch stays as it was --
+// untracked, or tracking tracks -- and nothing is pulled.
+func printLeft(c *cmdIO, branch, tracks string) {
+	if tracks == "" {
+		fmt.Fprintf(c.out(), "Left '%s' untracked; nothing pulled.\n", localRef(branch))
+		return
+	}
+	fmt.Fprintf(c.out(), "Left '%s' tracking '%s'; nothing pulled.\n", localRef(branch), tracks)
 }
 
-// pullNamesakeLeaveLabel is the namesake picker's decline row.
+// pullNamesakeLeaveLabel is the namesake picker's decline row for a branch
+// with no upstream. One tracking a foreign upstream gets namesakeKeepLabel.
 const pullNamesakeLeaveLabel = "leave untracked"
 
+func namesakeKeepLabel(tracks string) string { return fmt.Sprintf("keep '%s'", tracks) }
+
 // pickNamesake asks which remote namesake to track, "" for none. One
-// candidate is a yes/no, several are a picker with a way out.
-func (p *PullCommand) pickNamesake(branch string, remotes []string) (string, error) {
+// candidate is a yes/no, several are a picker with a way out. The wording
+// follows cfg: the branch either has no upstream or tracks a foreign one.
+func (p *PullCommand) pickNamesake(branch string, remotes []string, cfg upstreamConfig) (string, error) {
+	state, single, several, leave := "has no upstream", "Track it?", "Track", pullNamesakeLeaveLabel
+	if tracks := cfg.tracks(); tracks != "" {
+		state, single, several, leave = fmt.Sprintf("tracks '%s'", tracks), "Track it instead?", "Track instead", namesakeKeepLabel(tracks)
+	}
 	if len(remotes) == 1 {
-		ok, err := p.sel().Confirm(fmt.Sprintf("'%s' has no upstream, but '%s/%s' exists. Track it?",
-			localRef(branch), remotes[0], branch), true)
+		ok, err := p.sel().Confirm(fmt.Sprintf("'%s' %s, but '%s/%s' exists. %s",
+			localRef(branch), state, remotes[0], branch, single), true)
 		if err != nil || !ok {
 			return "", err
 		}
@@ -167,9 +255,9 @@ func (p *PullCommand) pickNamesake(branch string, remotes []string) (string, err
 	for _, remote := range remotes {
 		labels = append(labels, remote+"/"+branch)
 	}
-	labels = append(labels, pullNamesakeLeaveLabel)
-	choice, err := p.sel().Select(fmt.Sprintf("'%s' has no upstream. Track", localRef(branch)), labels)
-	if err != nil || choice == pullNamesakeLeaveLabel {
+	labels = append(labels, leave)
+	choice, err := p.sel().Select(fmt.Sprintf("'%s' %s. %s", localRef(branch), state, several), labels)
+	if err != nil || choice == leave {
 		return "", err
 	}
 	for _, remote := range remotes {

@@ -484,8 +484,8 @@ func checkUntrackedNamesakes(f *facts) []Finding {
 
 // checkMismatchedUpstreams flags branches tracking a differently-named remote
 // branch -- typically <remote>/main, inherited from cutting the branch off it
-// -- while a namesake exists on a remote. gg pull then integrates main rather
-// than the branch's own pushed history. A warning, not fixable: tracking main
+// -- while a namesake exists on a remote. gg pull does not pull through such an
+// upstream, and offers this same retarget. A warning, not fixable: tracking main
 // can be deliberate. The namesake on the tracked remote is preferred as the fix.
 func checkMismatchedUpstreams(f *facts) []Finding {
 	if f.branchesErr != nil || f.remoteBranchesErr != nil {

@@ -12,8 +12,8 @@ import (
 
 type SwitchCommand struct {
 	cmdIO
-	// declinedNamesake records a "leave untracked" answer given at planning,
-	// so the landing reports it rather than "no upstream".
+	// declinedNamesake records a declined namesake offer given at planning, so
+	// the landing reports it rather than "no upstream".
 	declinedNamesake bool
 }
 
@@ -322,15 +322,16 @@ func (s *SwitchCommand) planCurrent() (func() error, error) {
 	return s.pullCurrent, nil
 }
 
-// planNamesake asks, before anything is changed, whether an untracked branch
-// should track its remote namesake, and returns the remote picked -- "" when
-// there was nothing to offer or the offer was declined (declinedNamesake).
+// planNamesake asks, before anything is changed, whether a branch with no
+// upstream of its own should track its remote namesake, and returns the remote
+// picked -- "" when there was nothing to offer or the offer was declined
+// (declinedNamesake).
 func (s *SwitchCommand) planNamesake(branch string) (string, error) {
-	ask, err := untrackedNeedsAsking(s.repo(), branch)
+	ask, cfg, err := needsNamesakeOffer(s.repo(), branch)
 	if err != nil || !ask {
 		return "", err
 	}
-	remote, offered, err := (&PullCommand{cmdIO: s.cmdIO}).askNamesake(branch)
+	remote, offered, err := (&PullCommand{cmdIO: s.cmdIO}).askNamesake(branch, cfg)
 	if err != nil {
 		return "", err
 	}
@@ -348,11 +349,12 @@ func (s *SwitchCommand) applySelection(p branchPick) error {
 }
 
 // pullCurrent updates the branch currently checked out via the shared pull
-// flow. A branch with no upstream (a purely local branch, never pushed) isn't
-// an error here -- there's simply nothing to pull -- so errNoUpstream is
-// reported and swallowed. PR branches and branches with an upstream integrate
-// as `gg pull` would. The namesake offer was made at planning, so it is not
-// made again here.
+// flow. A branch with no upstream of its own (a purely local branch, never
+// pushed, or one still tracking the branch it was cut off) isn't an error here
+// -- there's simply nothing to pull -- so errNoUpstream is reported and
+// swallowed. PR branches and branches tracking their namesake integrate as
+// `gg pull` would. The namesake offer was made at planning, so it is not made
+// again here.
 func (s *SwitchCommand) pullCurrent() error {
 	branch, err := s.repo().GetCurrentBranch()
 	if err != nil {
@@ -361,9 +363,13 @@ func (s *SwitchCommand) pullCurrent() error {
 	pull := &PullCommand{cmdIO: s.cmdIO, noNamesakeOffer: true}
 	if err := pull.pullBranch(branch); err != nil {
 		if errors.Is(err, errNoUpstream) {
-			if s.declinedNamesake {
-				printLeftUntracked(&s.cmdIO, branch)
-			} else {
+			tracks := foreignTracks(err)
+			switch {
+			case s.declinedNamesake:
+				printLeft(&s.cmdIO, branch, tracks)
+			case tracks != "":
+				fmt.Fprintf(s.out(), "'%s' %v; nothing to pull.\n", localRef(branch), err)
+			default:
 				fmt.Fprintf(s.out(), "'%s' has no upstream; nothing to pull.\n", localRef(branch))
 			}
 			return nil

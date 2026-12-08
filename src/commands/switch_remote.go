@@ -12,7 +12,7 @@ import (
 // hands off to the shared pull flow (pullCurrent) -- the same "fetch + offer to
 // integrate" every switch selection ends with. When no local branch exists yet
 // it offers to create a tracking one; when one does, it switches and re-points
-// tracking at this remote if needed.
+// tracking at this remote branch if needed.
 //
 // Every question is asked here rather than inside the returned action, because
 // declining one must not have cost the caller anything (see Execute: the
@@ -35,12 +35,11 @@ func (s *SwitchCommand) planRemoteSelection(remote, branch string) (func() error
 		}, nil
 	}
 
-	trackingRemote, _ := s.repo().GetBranchTrackingRemote(branch)
-	if trackingRemote == remote {
+	if cfg, err := readUpstreamConfig(s.repo(), branch); err == nil && cfg.own(branch) && cfg.remote == remote {
 		return s.planCheckout(branch), nil
 	}
 
-	// The local branch tracks somewhere else (or nowhere). Re-pointing it at
+	// The local branch tracks something else (or nothing). Re-pointing it at
 	// this remote is right when the two are the same line of history, and a
 	// question when they are not: a same-name branch on two remotes may be two
 	// different things, and the retarget would make the pull reconcile them.
