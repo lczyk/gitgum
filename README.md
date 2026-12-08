@@ -96,7 +96,7 @@ Every selection lands the same way: end up on the branch, then bring it up to da
 a switch that does not reach its goal -- the pull declined, refused by git, or interrupted -- is taken back: tracking restored, and the checkout undone, so you end where you started.
 - the branch you're already on (the `HEAD` row, selectable) -> a no-op checkout, then pull -- "update where I am" with no separate command
 
-A branch with no upstream (a purely local branch) just reports there's nothing to pull; a detached HEAD stays unselectable (no branch to update).
+A branch with no upstream of its own (a purely local branch, or one still tracking the branch it was cut off) just reports there's nothing to pull; a detached HEAD stays unselectable (no branch to update).
 
 ### `gitgum branch`
 
@@ -162,7 +162,7 @@ When the branch pushes to its upstream, push first asks the remote where that br
 
 ### `gitgum pull`
 
-Fetch the current branch's upstream and integrate it. Reports "already up to date" when there's nothing new, fast-forwards when the branch is simply behind, and otherwise -- when the two have diverged -- picks the strategy interactively: rebase, merge, reset to the upstream (dropping the local commits, confirmed first), or leave as is. A merge or rebase that stops on a conflict is aborted, so the branch is left as it was. Uncommitted tracked changes are stashed before the pull and popped after, matching the other commands. A shallow clone stays shallow: only new commits are fetched, old history is not backfilled. Errors if the branch has no upstream configured and no remote has a branch of the same name. When one does (a push without `-u` leaves exactly that), pull offers to track it -- a yes/no for one remote, a picker for several -- and pulls through it. Declining the integration that follows keeps the tracking, but a failed or cancelled pull takes it back, so the branch is left untracked as it was found. `gitgum switch` makes the same offer for the branch it lands on, asked before it switches, so a cancel there leaves you where you were.
+Fetch the current branch's upstream and integrate it. Reports "already up to date" when there's nothing new, fast-forwards when the branch is simply behind, and otherwise -- when the two have diverged -- picks the strategy interactively: rebase, merge, reset to the upstream (dropping the local commits, confirmed first), or leave as is. A merge or rebase that stops on a conflict is aborted, so the branch is left as it was. Uncommitted tracked changes are stashed before the pull and popped after, matching the other commands. A shallow clone stays shallow: only new commits are fetched, old history is not backfilled. Pull only ever goes through a remote branch of the same name. A branch that tracks nothing, or tracks a differently-named branch (typically `<remote>/main`, which git adopts when a branch is cut off it), has no upstream of its own: pull errors, and never integrates the other branch, unless a remote has a branch of the same name. When one does (a push without `-u` leaves exactly that), pull offers to track it -- a yes/no for one remote, a picker for several, led by the remote already tracked -- and pulls through it. Declining the offer leaves the tracking alone and pulls nothing. Declining the integration that follows keeps the new tracking, but a failed or cancelled pull takes it back, so the branch is left tracking what it was found tracking. `gitgum switch` makes the same offer for the branch it lands on, asked before it switches, so a cancel there leaves you where you were.
 
 On a `checkout-pr` branch (which has no upstream, see [`checkout-pr`](#gitgum-checkout-pr)) pull instead re-fetches the PR head: fast-forwards if the branch is behind, and on a diverged PR (force-push, or local commits) asks before resetting the branch to the PR head.
 
@@ -172,7 +172,7 @@ Interactively delete a local branch and optionally its remote tracking branch. T
 - Let you select a branch from the picker
 - Warn before deleting `main` or `master`
 - Prompt to switch branches if you're trying to delete the current branch
-- Detect remote tracking branches and ask whether to delete them
+- Ask whether to delete the remote branch of the same name too, when the branch tracks it. An upstream of another name (the `<remote>/main` it was cut off, say) is never offered
 - Attempt a safe delete first (`git branch -d`), falling back to force delete (`git branch -D`) with confirmation
 
 ### `gitgum clean`
@@ -208,7 +208,7 @@ Diagnose known inconsistencies in the repo's remote / worktree layout and branch
 - `prunable-worktree` -- a registered worktree whose directory is gone (fixable by pruning).
 - `gone-upstream` -- a branch whose upstream was deleted on the remote (warning; suggests either unsetting the upstream or deleting the branch).
 - `untracked-namesake` -- a branch that tracks nothing while a remote has a branch of the same name, which is what a push without `-u` leaves (fixable with `--set-upstream-to`; a warning listing each candidate when several remotes have one).
-- `mismatched-upstream` -- a branch tracking a differently-named remote branch (typically `<remote>/main`, inherited from cutting it off main) while its namesake exists on a remote (warning, since tracking main can be deliberate; suggests retargeting to the namesake, preferring the tracked remote's).
+- `mismatched-upstream` -- a branch tracking a differently-named remote branch (typically `<remote>/main`, inherited from cutting it off main) while its namesake exists on a remote (warning, since tracking main can be deliberate; suggests retargeting to the namesake, preferring the tracked remote's). `gitgum pull` and `gitgum switch` offer the same retarget.
 - `duplicate-remote` -- two remotes pointing at the same url (warning).
 
 ## `fuzzyfinder` (`ff`) — the standalone CLI
