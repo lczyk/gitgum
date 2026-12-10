@@ -167,18 +167,31 @@ func checkUpstreams(f *facts) []Finding {
 		return []Finding{{Check: "upstream-consistency", Severity: SevWarning,
 			Message: fmt.Sprintf("could not list branches: %v", f.branchesErr)}}
 	}
-	remotes := map[string]bool{}
+	byRemote := map[string][]string{}
 	for _, b := range f.branches {
 		if remote := b.Remote(); remote != "" {
-			remotes[remote] = true
+			byRemote[remote] = append(byRemote[remote], b.Name)
 		}
 	}
-	if len(remotes) <= 1 {
+	if len(byRemote) <= 1 {
 		return nil
+	}
+	var groups []string
+	for _, remote := range sortedKeys(toSet(byRemote)) {
+		groups = append(groups, fmt.Sprintf("%s <- %s", remote, abbreviate(byRemote[remote], 3)))
 	}
 	return []Finding{{Check: "upstream-consistency", Severity: SevWarning,
 		Message: fmt.Sprintf("local branches track more than one remote (%s); gg expects a single consistent upstream",
-			strings.Join(sortedKeys(remotes), ", "))}}
+			strings.Join(groups, "; "))}}
+}
+
+// abbreviate joins the first limit names, sorted, and counts the rest.
+func abbreviate(names []string, limit int) string {
+	names = slices.Sorted(slices.Values(names))
+	if len(names) <= limit {
+		return strings.Join(names, ", ")
+	}
+	return fmt.Sprintf("%s, +%d more", strings.Join(names[:limit], ", "), len(names)-limit)
 }
 
 // checkLayout covers the directory/worktree opinions in one pass, since they

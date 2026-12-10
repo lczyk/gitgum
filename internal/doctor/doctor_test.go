@@ -116,8 +116,13 @@ func TestCheckUpstreams_Divergent(t *testing.T) {
 	findings := checkUpstreams(newFacts(git.Repo{Dir: dir}))
 	require.Equal(t, len(findings), 1, "divergent upstreams -> one warning")
 	assert.Equal(t, findings[0].Severity, SevWarning)
-	assert.ContainsString(t, findings[0].Message, "alice")
-	assert.ContainsString(t, findings[0].Message, "bob")
+	assert.ContainsString(t, findings[0].Message, "alice <- main; bob <- feat")
+}
+
+func TestAbbreviate(t *testing.T) {
+	t.Parallel()
+	assert.Equal(t, abbreviate([]string{"b", "a"}, 3), "a, b")
+	assert.Equal(t, abbreviate([]string{"d", "c", "b", "a"}, 3), "a, b, c, +1 more")
 }
 
 func TestCheckUpstreams_Consistent(t *testing.T) {
