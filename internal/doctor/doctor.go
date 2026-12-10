@@ -160,8 +160,11 @@ func checkRemoteNaming(f *facts) []Finding {
 	return out
 }
 
-// checkUpstreams warns when local branches track more than one remote. Which
-// one is "right" is intent gg can't infer, so this is unfixable.
+// checkUpstreams warns when local branches track remotes that hold different
+// repos. Tracking several remotes of one repo is fine -- main on the shared
+// repo, feature branches on a personal copy -- and the repo is told by the last
+// segment of the url alone, so no forge has to model it. A tracked remote whose
+// url can't be read is skipped; remote-naming reports that.
 func checkUpstreams(f *facts) []Finding {
 	if f.branchesErr != nil {
 		return []Finding{{Check: "upstream-consistency", Severity: SevWarning,
@@ -173,16 +176,30 @@ func checkUpstreams(f *facts) []Finding {
 			byRemote[remote] = append(byRemote[remote], b.Name)
 		}
 	}
-	if len(byRemote) <= 1 {
-		return nil
-	}
+	repos := map[string]bool{}
 	var groups []string
 	for _, remote := range sortedKeys(toSet(byRemote)) {
-		groups = append(groups, fmt.Sprintf("%s <- %s", remote, abbreviate(byRemote[remote], 3)))
+		url, err := f.remoteURL(remote)
+		if err != nil || url == "" {
+			continue
+		}
+		repo := urlRepoName(url)
+		repos[repo] = true
+		groups = append(groups, fmt.Sprintf("%s (%s) <- %s", remote, repo, abbreviate(byRemote[remote], 3)))
+	}
+	if len(repos) <= 1 {
+		return nil
 	}
 	return []Finding{{Check: "upstream-consistency", Severity: SevWarning,
-		Message: fmt.Sprintf("local branches track more than one remote (%s); gg expects a single consistent upstream",
+		Message: fmt.Sprintf("local branches track remotes of differently-named repos: %s",
 			strings.Join(groups, "; "))}}
+}
+
+// urlRepoName is the last segment of a remote url without its .git suffix,
+// the name git clone would give the directory.
+func urlRepoName(url string) string {
+	s := strings.TrimSuffix(strings.TrimRight(url, "/"), ".git")
+	return s[strings.LastIndexAny(s, "/:")+1:]
 }
 
 // abbreviate joins the first limit names, sorted, and counts the rest.

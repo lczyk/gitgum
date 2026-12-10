@@ -99,24 +99,54 @@ func TestCheckRemoteNaming_Clean(t *testing.T) {
 	assert.Equal(t, len(findings), 0)
 }
 
-func TestCheckUpstreams_Divergent(t *testing.T) {
-	t.Parallel()
+// twoTrackedRemotes has main track alice and feat track bob, at the given urls.
+func twoTrackedRemotes(t *testing.T, aliceURL, bobURL string) string {
+	t.Helper()
 	dir := temp_repo.NewRepo(t)
 	temp_repo.RunGit(t, dir, "checkout", "-b", "feat")
 	temp_repo.RunGit(t, dir, "checkout", "main")
 	// two remotes must exist for %(upstream:short) to resolve.
-	temp_repo.RunGit(t, dir, "remote", "add", "alice", "https://github.com/alice/x")
-	temp_repo.RunGit(t, dir, "remote", "add", "bob", "https://github.com/bob/x")
+	temp_repo.RunGit(t, dir, "remote", "add", "alice", aliceURL)
+	temp_repo.RunGit(t, dir, "remote", "add", "bob", bobURL)
 	// point the two branches at different remotes via config directly.
 	temp_repo.RunGit(t, dir, "config", "branch.main.remote", "alice")
 	temp_repo.RunGit(t, dir, "config", "branch.main.merge", "refs/heads/main")
 	temp_repo.RunGit(t, dir, "config", "branch.feat.remote", "bob")
 	temp_repo.RunGit(t, dir, "config", "branch.feat.merge", "refs/heads/feat")
+	return dir
+}
+
+func TestCheckUpstreams_DifferentRepos(t *testing.T) {
+	t.Parallel()
+	dir := twoTrackedRemotes(t, "https://github.com/alice/x", "https://github.com/bob/y")
 
 	findings := checkUpstreams(newFacts(git.Repo{Dir: dir}))
-	require.Equal(t, len(findings), 1, "divergent upstreams -> one warning")
+	require.Equal(t, len(findings), 1, "different repos -> one warning")
 	assert.Equal(t, findings[0].Severity, SevWarning)
-	assert.ContainsString(t, findings[0].Message, "alice <- main; bob <- feat")
+	assert.ContainsString(t, findings[0].Message, "alice (x) <- main; bob (y) <- feat")
+}
+
+// The repo name alone decides, whatever the host: two remotes of one repo are
+// the ordinary shared-repo-plus-personal-copy layout.
+func TestCheckUpstreams_SameRepoAcrossRemotes(t *testing.T) {
+	t.Parallel()
+	dir := twoTrackedRemotes(t, "https://github.com/alice/x", "git@example.org:mirrors/x.git")
+
+	findings := checkUpstreams(newFacts(git.Repo{Dir: dir}))
+	assert.Equal(t, len(findings), 0)
+}
+
+func TestURLRepoName(t *testing.T) {
+	t.Parallel()
+	for url, want := range map[string]string{
+		"https://github.com/alice/x":     "x",
+		"https://github.com/alice/x.git": "x",
+		"git@example.org:x.git":          "x",
+		"/srv/git/x/":                    "x",
+		"x":                              "x",
+	} {
+		assert.Equal(t, urlRepoName(url), want, url)
+	}
 }
 
 func TestAbbreviate(t *testing.T) {
