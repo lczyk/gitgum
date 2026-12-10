@@ -202,7 +202,7 @@ Print the shell completion script for the given shell.
 Diagnose known inconsistencies in the repo's remote / worktree layout and branch naming. Diagnose-only: it prints findings and always exits 0, never changing anything. Each finding is `fixable` (a deterministic issue, with a suggested command printed underneath) or `warning` (something gg can't safely resolve for you). A clean repo prints `no issues found.` The checks:
 
 - `remote-naming` -- a remote on a known forge (github, gitlab, codeberg, launchpad) should be named after its user/org, not `origin` (fixable rename).
-- `upstream-consistency` -- local branches should all track a single remote (warning).
+- `upstream-consistency` -- local branches should all track remotes of the same repo, told by the last segment of the remote url. Several remotes of one repo (say `main` on the shared repo, feature branches on a personal copy) are fine (warning).
 - `dir-naming` / `worktree-parent` / `adjacent-worktree` -- worktree dirs should match `<repo>` / `<repo>-N`, sit next to the main worktree, and sibling dirs matching that pattern that aren't worktrees of this repo are flagged as likely stray clones.
 - `pr-branch-naming` -- a branch from the old `pr-N` scheme should be renamed to `pr/<remote>/<number>` (see [`checkout-pr`](#gitgum-checkout-pr)); fixable when the remote is unambiguous (a sole remote, or a sole forge remote), a warning otherwise.
 - `prunable-worktree` -- a registered worktree whose directory is gone (fixable by pruning).
