@@ -372,3 +372,117 @@ func TestRegressionUnboundKeysDoNotType(t *testing.T) {
 	}
 	assert.Equal(t, string(f.state.input), "y")
 }
+
+// Keys that act on the match list must act on matches for the query as typed.
+// Regression: filtering runs on a background goroutine, so a key arriving
+// before it caught up used the previous matches: Enter confirmed an item that
+// doesn't match the query.
+func TestRegressionKeysActOnMatchesForTheTypedQuery(t *testing.T) {
+	// No event loop runs here, so the background filter never catches up.
+	typeQuery := func(t *testing.T, f *finder, m *TerminalMock) {
+		for _, r := range "needle" {
+			m.InjectKey(tcell.KeyRune, r, tcell.ModNone)
+			require.NoError(t, f.readKey(context.Background()))
+		}
+	}
+	items := []string{"alpha", "bravo", "needle"}
+
+	t.Run("enter", func(t *testing.T) {
+		f, m := NewWithMockedTerminal()
+		defer m.Fini()
+		require.NoError(t, f.initItems(items, Opt{}))
+		typeQuery(t, f, m)
+
+		m.InjectKey(tcell.KeyEnter, 0, tcell.ModNone)
+		assert.Error(t, f.readKey(context.Background()), errEntered)
+		ids, done := f.confirmSelection()
+		require.That(t, done, "confirmSelection should confirm")
+		assert.EqualArrays(t, ids, []ID{2})
+	})
+
+	t.Run("tab", func(t *testing.T) {
+		f, m := NewWithMockedTerminal()
+		defer m.Fini()
+		f.multi = true
+		require.NoError(t, f.initItems(items, Opt{Multi: true}))
+		typeQuery(t, f, m)
+
+		m.InjectKey(tcell.KeyTab, 0, tcell.ModNone)
+		require.NoError(t, f.readKey(context.Background()))
+		_, picked := f.state.selection[2]
+		assert.That(t, picked, "tab should toggle the matching item")
+		assert.Len(t, f.state.selection, 1)
+	})
+
+	for _, key := range []tcell.Key{
+		tcell.KeyUp, tcell.KeyCtrlK, tcell.KeyCtrlP,
+		tcell.KeyDown, tcell.KeyCtrlJ, tcell.KeyCtrlN,
+		tcell.KeyPgUp, tcell.KeyCtrlB, tcell.KeyPgDn, tcell.KeyCtrlF,
+	} {
+		t.Run(tcell.KeyNames[key], func(t *testing.T) {
+			f, m := NewWithMockedTerminal()
+			defer m.Fini()
+			require.NoError(t, f.initItems(items, Opt{}))
+			typeQuery(t, f, m)
+
+			m.InjectKey(key, 0, tcell.ModNone)
+			require.NoError(t, f.readKey(context.Background()))
+			assert.EqualArrays(t, f.state.matched, []int{2})
+			assert.Equal(t, f.state.y, 0)
+		})
+	}
+}
+
+// Items arriving before the filter catches up are matched like the rest of
+// the list, not against the newer input: retyping the old query must not
+// leave them matched for the one in between.
+func TestRegressionDeltaMatchesTheListItJoins(t *testing.T) {
+	f, m := NewWithMockedTerminal()
+	defer m.Fini()
+	require.NoError(t, f.initItems([]string{"apple", "avocado"}, Opt{Query: "a"}))
+
+	f.state.input = []rune("b")
+	f.applyDelta(delta{
+		added:   []entry{{id: 2, text: "bbb"}},
+		updated: []entry{{id: 1, text: "bob"}},
+	})
+	f.state.input = []rune("a")
+
+	m.InjectKey(tcell.KeyDown, 0, tcell.ModNone)
+	require.NoError(t, f.readKey(context.Background()))
+	assert.EqualArrays(t, f.state.matched, []int{0})
+}
+
+// A wide rune in the prompt fills two columns and a variation selector none.
+// Regression: the prompt moved one column per rune, so the rune after a wide
+// one was lost and the query started inside the prompt.
+func TestRegressionPromptMovesByDisplayWidth(t *testing.T) {
+	cases := map[string]struct {
+		first, prompt string
+		xAt, queryAt  int
+	}{
+		"wide":       {"\u65e5", "\u65e5x> ", 2, 5},
+		"zero width": {"#", "#\ufe0fx> ", 1, 4},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			f, m := NewWithMockedTerminal()
+			defer m.Fini()
+			require.NoError(t, f.initItems([]string{"item"}, Opt{Prompt: tc.prompt, Query: "q"}))
+			f._draw()
+
+			_, height := m.Size()
+			at := func(col int) string {
+				cell, _, _ := m.Get(col, height-1)
+				return cell
+			}
+			start := 0
+			for at(start) != tc.first {
+				start++
+				require.That(t, start < 60, "prompt not found")
+			}
+			assert.Equal(t, at(start+tc.xAt), "x")
+			assert.Equal(t, at(start+tc.queryAt), "q")
+		})
+	}
+}

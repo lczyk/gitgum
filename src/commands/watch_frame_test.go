@@ -11,6 +11,7 @@ import (
 	"github.com/lczyk/assert"
 	"github.com/lczyk/assert/require"
 	"github.com/lczyk/gitgum/src/litescreen"
+	"github.com/lczyk/gitgum/src/litescreen/ansi"
 )
 
 func TestWatchInterval(t *testing.T) {
@@ -200,6 +201,29 @@ func TestTreeCommand_WatchOpensOnNewest(t *testing.T) {
 				f.draw(numberedLines(40), &off, &tail, nil)
 				assert.Equal(t, off, 0)
 			}
+		})
+	}
+}
+
+// Wide runes count for two columns when deciding whether a line was clipped.
+func TestWatchFrame_TruncIndicatorCountsWideRunes(t *testing.T) {
+	cases := map[string]struct {
+		line string
+		want bool
+	}{
+		"exactly fits":     {strings.Repeat("\u65e5", watchCols/2), false},
+		"one column over":  {strings.Repeat("\u65e5", watchCols/2) + "a", true},
+		"narrow and wide":  {strings.Repeat("a", watchCols-1) + "\u65e5", true},
+		"narrow just fits": {strings.Repeat("a", watchCols), false},
+		"fits, with crlf":  {strings.Repeat("a", watchCols) + "\r", false},
+		"over, with crlf":  {strings.Repeat("a", watchCols+1) + "\r", true},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			f, out := newTestWatchFrame(t)
+			off, tail := 0, false
+			f.draw([]string{tc.line}, &off, &tail, nil)
+			assert.Equal(t, strings.Contains(ansi.Strip(out.String()), ">"), tc.want)
 		})
 	}
 }

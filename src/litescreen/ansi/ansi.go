@@ -19,6 +19,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/gdamore/tcell/v2"
+	"github.com/mattn/go-runewidth"
 )
 
 // StyledRune is a rune with its computed style after SGR application.
@@ -85,9 +86,11 @@ func StyleAt(spans []StyleSpan, i int, base tcell.Style) tcell.Style {
 }
 
 // WriteToScreen feeds runes from s into set, starting at (x0, y) and
-// advancing rightwards. Newlines (\n) move to (x0, y+1). Carriage returns
-// (\r) reset column to x0 without changing row. Returns the final cursor
-// position after the last rune.
+// advancing rightwards by each rune's display width. Newlines (\n) move to
+// (x0, y+1). Carriage returns (\r) reset column to x0 without changing row.
+// Other C0 controls and DEL take one column. Zero-width runes (combining
+// marks, joiners, C1 controls) have no column of their own and are dropped.
+// Returns the final cursor position after the last rune.
 func WriteToScreen(set func(x, y int, r rune, style tcell.Style), x0, y int, s string, base tcell.Style) (int, int) {
 	x := x0
 	walk(s, base, func(r rune, st tcell.Style) {
@@ -98,8 +101,14 @@ func WriteToScreen(set func(x, y int, r rune, style tcell.Style), x0, y int, s s
 		case '\r':
 			x = x0
 		default:
-			set(x, y, r, st)
-			x++
+			w := runewidth.RuneWidth(r)
+			if r < 0x20 || r == 0x7f {
+				w = 1
+			}
+			if w > 0 {
+				set(x, y, r, st)
+				x += w
+			}
 		}
 	})
 	return x, y

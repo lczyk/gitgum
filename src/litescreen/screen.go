@@ -290,6 +290,10 @@ type Screen struct {
 
 	winch chan os.Signal
 
+	// finished is closed by Fini, so a ChannelEvents blocked handing over an
+	// event nobody is receiving still ends.
+	finished chan struct{}
+
 	// signal-driven cleanup. SIGINT/SIGTERM mid-run leaves terminal in
 	// raw mode + alt-screen + cursor hidden if we don't intercept. cleanup
 	// runs at most once, from either Fini or the signal goroutine.
@@ -914,6 +918,7 @@ func (s *Screen) Init() error {
 	s.bytesCh = make(chan byte, 256)
 	s.startReader()
 
+	s.finished = make(chan struct{})
 	s.winch = make(chan os.Signal, 1)
 	s.notifyWinch(s.winch)
 	return nil
@@ -1166,6 +1171,7 @@ func (s *Screen) Fini() {
 
 		s.cleanup()
 
+		close(s.finished)
 		if s.winch != nil {
 			s.stopSignal(s.winch)
 			close(s.winch)
@@ -1335,8 +1341,8 @@ func cellEqual(a, b liteCell) bool {
 }
 
 // ChannelEvents reads from /dev/tty in raw mode, parses keystrokes and
-// SIGWINCH, and emits tcell events on out. Stops when quit closes or input
-// EOFs. The parser handles UTF-8 multibyte runes, control bytes, and the
+// SIGWINCH, and emits tcell events on out. Stops when quit closes, Fini runs
+// or input EOFs. The parser handles UTF-8 multibyte runes, control bytes, and the
 // CSI/SS3 escape sequences listed in the package doc.
 func (s *Screen) ChannelEvents(out chan<- tcell.Event, quit <-chan struct{}) {
 	// Don't close `out` on exit, unlike tcell: a receive loop that doesn't
@@ -1346,6 +1352,7 @@ func (s *Screen) ChannelEvents(out chan<- tcell.Event, quit <-chan struct{}) {
 	// the bytes channel Init prepared.
 	bytesCh := s.bytesCh
 	winch := s.winch
+	finished := s.finished
 
 	for {
 		select {
@@ -1363,6 +1370,8 @@ func (s *Screen) ChannelEvents(out chan<- tcell.Event, quit <-chan struct{}) {
 			case out <- tcell.NewEventResize(w, h):
 			case <-quit:
 				return
+			case <-finished:
+				return
 			}
 		case b, ok := <-bytesCh:
 			if !ok {
@@ -1373,6 +1382,8 @@ func (s *Screen) ChannelEvents(out chan<- tcell.Event, quit <-chan struct{}) {
 				select {
 				case out <- ev:
 				case <-quit:
+					return
+				case <-finished:
 					return
 				}
 			}

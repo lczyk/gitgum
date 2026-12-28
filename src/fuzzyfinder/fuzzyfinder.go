@@ -57,7 +57,8 @@ type state struct {
 	ids         []ID               // Feed handle of each item.
 	flags       []Flags            // Feed flags of each item.
 	pos         map[ID]int         // Inverse of ids.
-	matched     []int              // Positions matching the input, ascending.
+	matched     []int              // Positions matching matchedFor, ascending.
+	matchedFor  string             // The input matched was computed for.
 
 	// x is the current index of the prompt line.
 	x int
@@ -337,7 +338,7 @@ func (f *finder) removeLocked(ids []ID, cur int) int {
 }
 
 // updateLocked replaces one item's text and flags in place and moves it into
-// or out of matched as the query now dictates.
+// or out of matched as matchedFor dictates.
 // Caller must hold f.stateMu.
 func (f *finder) updateLocked(e entry) {
 	s := &f.state
@@ -352,7 +353,7 @@ func (f *finder) updateLocked(e entry) {
 	if s.itemsStyled != nil {
 		s.itemsStyled[p] = styled
 	}
-	match := len(f.matchLowerLocked(s.itemsLower[p:p+1])) == 1
+	match := len(f.matchLowerLocked(s.matchedFor, s.itemsLower[p:p+1])) == 1
 	i, in := slices.BinarySearch(s.matched, p)
 	switch {
 	case match && !in:
@@ -381,19 +382,19 @@ func (f *finder) appendLocked(entries []entry) {
 		s.flags = append(s.flags, e.flags)
 		s.pos[e.id] = start + i
 	}
-	for _, k := range f.matchLowerLocked(s.itemsLower[start:]) {
+	for _, k := range f.matchLowerLocked(s.matchedFor, s.itemsLower[start:]) {
 		s.matched = append(s.matched, start+k)
 	}
 }
 
-// matchLowerLocked returns the indices into lower that match the current
-// query. An empty query matches everything.
+// matchLowerLocked returns the indices into lower that match query. An empty
+// query matches everything.
 // Caller must hold f.stateMu.
-func (f *finder) matchLowerLocked(lower []string) []int {
-	if len(f.state.input) == 0 {
+func (f *finder) matchLowerLocked(query string, lower []string) []int {
+	if query == "" {
 		return makeMatched(len(lower))
 	}
-	return matching.FindAllLower(strings.ToLower(string(f.state.input)), lower, f.negate())
+	return matching.FindAllLower(strings.ToLower(query), lower, f.negate())
 }
 
 // parseItem splits a raw feed item into its display text and, with Opt.Ansi,
@@ -543,9 +544,13 @@ func (f *finder) _draw() {
 	}
 	promptCol := col + numberPromptGap
 	for _, r := range f.opt.Prompt {
+		width := runewidth.RuneWidth(r)
+		if width == 0 && !unicode.IsControl(r) {
+			continue
+		}
 		style := tcell.StyleDefault.Foreground(tcell.ColorBlue).Background(tcell.ColorDefault)
 		f.term.SetContent(promptCol, promptRow, r, nil, style)
-		promptCol++
+		promptCol += max(width, 1)
 	}
 	w = 0
 	negMask := negRuneMask(f.state.input, f.negate())
@@ -791,7 +796,6 @@ func (f *finder) readKey(ctx context.Context) error {
 	defer f.stateMu.Unlock()
 
 	_, screenHeight := f.term.Size()
-	matchedLinesCount := len(f.state.matched)
 
 	// Visible item-row count, must match _draw's pageSize so Ctrl+B/F align
 	// to the same boundaries as the renderer paints. Number-line shares the
@@ -826,6 +830,7 @@ func (f *finder) readKey(ctx context.Context) error {
 
 			f.state.input = append(f.state.input[:x], f.state.input[x+1:]...)
 		case tcell.KeyEnter:
+			f.filterLocked()
 			return errEntered
 		case tcell.KeyLeft:
 			if f.state.x > 0 {
@@ -867,49 +872,54 @@ func (f *finder) readKey(ctx context.Context) error {
 			f.state.cursorX = 0
 			f.state.x = 0
 		case tcell.KeyUp, tcell.KeyCtrlK, tcell.KeyCtrlP:
+			f.filterLocked()
 			// Visually upward. In bottom-up layout that means away from the
 			// bottom prompt; in reverse layout it means toward the top prompt.
 			// Ctrl+Up acts as PgUp (page jump).
 			if e.Modifiers()&tcell.ModCtrl != 0 && e.Key() == tcell.KeyUp {
 				if f.opt.Reverse {
-					f.pageTowardPrompt(pageSize, matchedLinesCount)
+					f.pageTowardPrompt(pageSize, len(f.state.matched))
 				} else {
-					f.pageAwayFromPrompt(pageSize, matchedLinesCount)
+					f.pageAwayFromPrompt(pageSize, len(f.state.matched))
 				}
 			} else if f.opt.Reverse {
-				f.scrollTowardPrompt(pageSize, matchedLinesCount)
+				f.scrollTowardPrompt(pageSize, len(f.state.matched))
 			} else {
-				f.scrollAwayFromPrompt(pageSize, matchedLinesCount)
+				f.scrollAwayFromPrompt(pageSize, len(f.state.matched))
 			}
 		case tcell.KeyDown, tcell.KeyCtrlJ, tcell.KeyCtrlN:
+			f.filterLocked()
 			// Ctrl+Down acts as PgDn (page jump).
 			if e.Modifiers()&tcell.ModCtrl != 0 && e.Key() == tcell.KeyDown {
 				if f.opt.Reverse {
-					f.pageAwayFromPrompt(pageSize, matchedLinesCount)
+					f.pageAwayFromPrompt(pageSize, len(f.state.matched))
 				} else {
-					f.pageTowardPrompt(pageSize, matchedLinesCount)
+					f.pageTowardPrompt(pageSize, len(f.state.matched))
 				}
 			} else if f.opt.Reverse {
-				f.scrollAwayFromPrompt(pageSize, matchedLinesCount)
+				f.scrollAwayFromPrompt(pageSize, len(f.state.matched))
 			} else {
-				f.scrollTowardPrompt(pageSize, matchedLinesCount)
+				f.scrollTowardPrompt(pageSize, len(f.state.matched))
 			}
 		case tcell.KeyPgUp, tcell.KeyCtrlB:
+			f.filterLocked()
 			if f.opt.Reverse {
-				f.pageTowardPrompt(pageSize, matchedLinesCount)
+				f.pageTowardPrompt(pageSize, len(f.state.matched))
 			} else {
-				f.pageAwayFromPrompt(pageSize, matchedLinesCount)
+				f.pageAwayFromPrompt(pageSize, len(f.state.matched))
 			}
 		case tcell.KeyPgDn, tcell.KeyCtrlF:
+			f.filterLocked()
 			if f.opt.Reverse {
-				f.pageAwayFromPrompt(pageSize, matchedLinesCount)
+				f.pageAwayFromPrompt(pageSize, len(f.state.matched))
 			} else {
-				f.pageTowardPrompt(pageSize, matchedLinesCount)
+				f.pageTowardPrompt(pageSize, len(f.state.matched))
 			}
 		case tcell.KeyTab:
 			if !f.multi {
 				return nil
 			}
+			f.filterLocked()
 			if len(f.state.matched) == 0 {
 				return nil
 			}
@@ -925,7 +935,7 @@ func (f *finder) readKey(ctx context.Context) error {
 					f.state.selectionIdx++
 				}
 			}
-			f.scrollAwayFromPrompt(pageSize, matchedLinesCount)
+			f.scrollAwayFromPrompt(pageSize, len(f.state.matched))
 		default:
 			// Only a plain rune types. Ctrl-letter events carry the letter as
 			// their rune and Alt-x carries x; both are unbound, not text.
@@ -1038,23 +1048,24 @@ func (f *finder) pageTowardPrompt(pageSize, matchedLinesCount int) {
 	f.state.cursorY = newY % pageSize
 }
 
+// filter brings matched up to date with the current input.
 func (f *finder) filter() {
-	f.stateMu.RLock()
-	if len(f.state.input) == 0 {
-		f.stateMu.RUnlock()
-		f.stateMu.Lock()
-		defer f.stateMu.Unlock()
-		f.state.matched = makeMatched(len(f.state.items))
-		return
-	}
-
-	// FindAll may take a lot of time, so it is desired to use RLock to avoid goroutine blocking.
-	matchedItems := matching.FindAllLower(strings.ToLower(string(f.state.input)), f.state.itemsLower, f.negate())
-	f.stateMu.RUnlock()
-
 	f.stateMu.Lock()
 	defer f.stateMu.Unlock()
-	f.state.matched = matchedItems
+	f.filterLocked()
+}
+
+// filterLocked is filter for keys that act on the matches: the user means the
+// list for the query they typed, which the background filter may not have got
+// to yet. Pulls the cursor back inside the new matches. Caller must hold
+// f.stateMu for writing.
+func (f *finder) filterLocked() {
+	input := string(f.state.input)
+	if input == f.state.matchedFor {
+		return
+	}
+	f.state.matched = f.matchLowerLocked(input, f.state.itemsLower)
+	f.state.matchedFor = input
 	if len(f.state.matched) == 0 {
 		f.state.cursorY = 0
 		f.state.y = 0
@@ -1200,9 +1211,6 @@ func parseAnsiItems(items []string) ([]string, [][]ansi.StyleSpan) {
 // find's own goroutines are still live, which is the ordering bug it used to
 // have.
 func (f *finder) runLoop(ctx context.Context, feed *Feed) ([]ID, error) {
-	// This goroutine is the only writer of the item view: feed deltas and
-	// query re-filters are serialised here, so a filter can never install a
-	// match computed against items a delta has since replaced.
 	var spin <-chan time.Time
 	done := feed.Done()
 	select {
@@ -1216,6 +1224,8 @@ func (f *finder) runLoop(ctx context.Context, feed *Feed) ([]ID, error) {
 		defer ticker.Stop()
 		spin = ticker.C
 	}
+	// The only writer of the items. It also filters, as does readKey on the
+	// caller's goroutine when a key can't wait for that.
 	go func() {
 		wake := feed.notify
 		var throttle <-chan time.Time

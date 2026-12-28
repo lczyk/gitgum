@@ -95,3 +95,31 @@ func TestRegressionPrivateMarkerCSINotSGR(t *testing.T) {
 		assert.Equal(t, got[0].Style, tcell.StyleDefault, "%q must not change the style", in)
 	}
 }
+
+// A wide rune fills two columns, so what follows it starts two further on.
+// Regression: every rune advanced one column, so the rune after a wide one
+// landed in its second half and never reached the terminal.
+func TestRegressionWriteToScreenWideRunesTakeTwoColumns(t *testing.T) {
+	cols := map[rune]int{}
+	set := func(x, _ int, r rune, _ tcell.Style) { cols[r] = x }
+
+	endX, _ := ansi.WriteToScreen(set, 1, 0, "\u65e5\u672ca", tcell.StyleDefault)
+
+	assert.Equal(t, cols['\u65e5'], 1)
+	assert.Equal(t, cols['\u672c'], 3)
+	assert.Equal(t, cols['a'], 5)
+	assert.Equal(t, endX, 6)
+}
+
+// A combining mark has no column of its own and set takes no combining runes,
+// so it is dropped. Regression: it took a column, which showed as a gap.
+// Control runes such as tab keep their one blank column.
+func TestRegressionWriteToScreenZeroWidthRunes(t *testing.T) {
+	var got []rune
+	set := func(_, _ int, r rune, _ tcell.Style) { got = append(got, r) }
+
+	endX, _ := ansi.WriteToScreen(set, 0, 0, "e\u0301x\ty", tcell.StyleDefault)
+
+	assert.EqualArrays(t, got, []rune("ex\ty"))
+	assert.Equal(t, endX, 4)
+}

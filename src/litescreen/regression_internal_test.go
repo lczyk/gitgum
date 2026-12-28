@@ -230,3 +230,27 @@ func TestRegressionZeroWidthMaincBlanked(t *testing.T) {
 		assert.ContainsString(t, out, "\x1b[1;2H ", "its column is drawn blank, got %q", out)
 	}
 }
+
+// Fini must end ChannelEvents even while it is handing over an event nobody
+// is receiving. Regression: with a nil quit that send had no way out, so a
+// key pressed as the consumer stopped listening stranded the goroutine.
+func TestRegressionFiniEndsChannelEventsBlockedOnSend(t *testing.T) {
+	s, _, _ := newTestScreen(0, 80, 24, strings.NewReader("abc"))
+	require.NoError(t, s.Init())
+
+	events := make(chan tcell.Event)
+	done := make(chan struct{})
+	go func() { s.ChannelEvents(events, nil); close(done) }()
+	<-events
+	// With all the input queued, only 'c' left means the loop has taken 'b',
+	// and nobody is going to receive it.
+	<-s.readDone
+	require.Eventually(t, func() bool { return len(s.bytesCh) == 1 }, 2*time.Second, time.Millisecond)
+
+	s.Fini()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("ChannelEvents still blocked on its send after Fini")
+	}
+}

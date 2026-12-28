@@ -7,10 +7,12 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/gdamore/tcell/v2"
 	"github.com/lczyk/gitgum/src/litescreen"
 	"github.com/lczyk/gitgum/src/litescreen/ansi"
+	"github.com/mattn/go-runewidth"
 )
 
 type TreeCommand struct {
@@ -189,21 +191,32 @@ func writePlain(scr *litescreen.Screen, x0, y int, s string, style tcell.Style, 
 		if x >= w {
 			break
 		}
+		width := runewidth.RuneWidth(r)
+		if width == 0 && !unicode.IsControl(r) {
+			continue
+		}
 		scr.SetContent(x, y, r, nil, style)
-		x++
+		x += max(width, 1)
 	}
 }
 
 // drawTruncIndicator paints a yellow `>` at (w-1, row) if any line in lines
 // would exceed w display columns. Shared by --watch renderers (status,
 // tree, diff) so users can see when content has been clipped at the right
-// edge. Width approximation: ansi.Strip + rune count.
+// edge.
 func drawTruncIndicator(scr *litescreen.Screen, row int, lines []string, w, h int) {
 	if w <= 0 {
 		return
 	}
 	for _, line := range lines {
-		if len([]rune(ansi.Strip(line))) > w {
+		// the furthest column written, not where the line ends: a crlf file's
+		// trailing \r puts that back at 0
+		width := 0
+		measure := func(x, _ int, r rune, _ tcell.Style) {
+			width = max(width, x+max(runewidth.RuneWidth(r), 1))
+		}
+		ansi.WriteToScreen(measure, 0, 0, line, tcell.StyleDefault)
+		if width > w {
 			style := tcell.StyleDefault.Foreground(tcell.ColorYellow)
 			writePlain(scr, w-1, row, ">", style, w, h)
 			return

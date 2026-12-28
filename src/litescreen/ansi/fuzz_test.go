@@ -7,6 +7,7 @@ import (
 
 	"github.com/gdamore/tcell/v2"
 	"github.com/lczyk/gitgum/src/litescreen/ansi"
+	"github.com/mattn/go-runewidth"
 )
 
 // FuzzParseConsistency pins the invariants the three entry points share: Parse,
@@ -56,8 +57,14 @@ func FuzzParseConsistency(f *testing.F) {
 		set := 0
 		ansi.WriteToScreen(func(int, int, rune, tcell.Style) { set++ }, 0, 0, s, base)
 		moves := strings.Count(stripped, "\n") + strings.Count(stripped, "\r")
-		if set+moves != len(runes) {
-			t.Fatalf("WriteToScreen set %d cells + %d moves, Parse has %d runes, for %q", set, moves, len(runes), s)
+		dropped := 0
+		for _, r := range runes {
+			if r.R >= 0x20 && r.R != 0x7f && runewidth.RuneWidth(r.R) == 0 {
+				dropped++
+			}
+		}
+		if set+moves+dropped != len(runes) {
+			t.Fatalf("WriteToScreen set %d cells + %d moves + %d dropped, Parse has %d runes, for %q", set, moves, dropped, len(runes), s)
 		}
 	})
 }
