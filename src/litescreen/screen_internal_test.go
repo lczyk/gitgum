@@ -557,7 +557,7 @@ func stubHooks(termW, termH int, restoreCalled *bool, raised *os.Signal) hooks {
 			}, nil
 		},
 		getSize:     func() (int, int) { return termW, termH },
-		queryRow:    func() (int, []byte) { return 0, nil },
+		queryCursor: func() (int, int, []byte) { return 0, 0, nil },
 		closeIO:     func() {},
 		notifyWinch: func(chan<- os.Signal) {},
 		notifySig:   func(chan<- os.Signal) {},
@@ -659,7 +659,7 @@ func TestScreen_HandleResizeAfterFiniIsInert(t *testing.T) {
 // PICK1's readLoop goroutine sat stranded in syscall.Read on the closed
 // /dev/tty fd after Fini, then stole DSR responses (and other input) from
 // the next picker that opened /dev/tty. Symptom in production: second
-// picker's queryCursorRow timed out → fell back to bottom-anchor.
+// picker's queryCursorPos timed out -> fell back to bottom-anchor.
 //
 // Uses os.Pipe so s.in is a real *os.File and readLoop hits the production
 // SetNonblock + EAGAIN-poll + quit-channel path. Fini must signal quit and
@@ -906,7 +906,7 @@ func TestScreen_ReadLoop_ForwardsBytes(t *testing.T) {
 // raw mode, or signal handlers.
 
 func TestInitSequence_Fullscreen(t *testing.T) {
-	out, yOrigin, fb, _ := initSequence(0, 80, 24, 0)
+	out, yOrigin, fb, _ := initSequence(0, 80, 24, 0, 0)
 	got := string(out)
 	assert.Equal(t, yOrigin, 0)
 	assert.Equal(t, fb.width, 80)
@@ -918,7 +918,7 @@ func TestInitSequence_Fullscreen(t *testing.T) {
 }
 
 func TestInitSequence_Inline(t *testing.T) {
-	out, yOrigin, fb, _ := initSequence(5, 80, 24, 0)
+	out, yOrigin, fb, _ := initSequence(5, 80, 24, 0, 0)
 	got := string(out)
 	assert.Equal(t, yOrigin, 19) // 24-5
 	assert.Equal(t, fb.width, 80)
@@ -931,7 +931,7 @@ func TestInitSequence_Inline(t *testing.T) {
 }
 
 func TestInitSequence_NegativeHeight(t *testing.T) {
-	out, yOrigin, fb, _ := initSequence(-2, 80, 24, 0)
+	out, yOrigin, fb, _ := initSequence(-2, 80, 24, 0, 0)
 	got := string(out)
 	assert.Equal(t, fb.height, 22) // termH + height = 24 + (-2)
 	assert.Equal(t, yOrigin, 2)    // termH - rows = 24 - 22
@@ -998,7 +998,7 @@ func TestResizeSequence_InlineSameWidth(t *testing.T) {
 // must render starting at cursorRow, not at termH-rows (legacy bottom anchor).
 func TestInitSequence_InlineMidScreenAnchor(t *testing.T) {
 	// 20-row terminal, picker height 3, cursor on row 6: region rows 6–8.
-	out, yOrigin, fb, _ := initSequence(3, 211, 20, 6)
+	out, yOrigin, fb, _ := initSequence(3, 211, 20, 6, 1)
 	got := string(out)
 	assert.Equal(t, yOrigin, 5) // 0-indexed: row 6 in 1-indexed
 	assert.Equal(t, fb.height, 3)
@@ -1015,7 +1015,7 @@ func TestInitSequence_InlineMidScreenAnchor(t *testing.T) {
 // bottom, matching pre-DSR behavior.
 func TestInitSequence_InlineCursorBottomAnchored(t *testing.T) {
 	// Cursor at row 20 (bottom): 3 rows can't fit below; clamp to bottom.
-	out, yOrigin, _, _ := initSequence(3, 80, 20, 20)
+	out, yOrigin, _, _ := initSequence(3, 80, 20, 20, 1)
 	got := string(out)
 	assert.Equal(t, yOrigin, 17) // termH-rows = 20-3
 	assert.ContainsString(t, got, "\x1b[18;1H\x1b[J",
@@ -1025,7 +1025,7 @@ func TestInitSequence_InlineCursorBottomAnchored(t *testing.T) {
 // TestInitSequence_InlineCursorRowZero covers the DSR-failed fallback: when
 // the cursor row is unknown, we anchor at the bottom (legacy behavior).
 func TestInitSequence_InlineCursorRowZero(t *testing.T) {
-	out, yOrigin, _, _ := initSequence(5, 80, 24, 0)
+	out, yOrigin, _, _ := initSequence(5, 80, 24, 0, 0)
 	got := string(out)
 	assert.Equal(t, yOrigin, 19)
 	assert.ContainsString(t, got, "\x1b[20;1H\x1b[J",
@@ -1084,7 +1084,7 @@ func TestUTF8ContinuationCount(t *testing.T) {
 	}
 }
 
-// splitCPR must pull the cursor row out of the terminal's reply and hand back
+// splitCPR must pull the cursor position out of the terminal's reply and hand back
 // everything else as type-ahead -- including bytes interleaved with the reply --
 // while dropping the reply itself (a user can't type a raw CPR).
 func TestSplitCPR(t *testing.T) {
@@ -1092,33 +1092,35 @@ func TestSplitCPR(t *testing.T) {
 		name     string
 		in       string
 		wantRow  int
+		wantCol  int
 		wantRest string
 	}{
-		{"plain reply", "\x1b[24;1R", 24, ""},
-		{"multi-digit row", "\x1b[120;40R", 120, ""},
-		{"type-ahead around reply", "he\x1b[24;1Rllo", 24, "hello"},
-		{"type-ahead, no reply", "hello", 0, "hello"},
-		{"arrow key preserved", "\x1b[A", 0, "\x1b[A"},
-		{"bare esc preserved", "\x1b", 0, "\x1b"},
-		{"unfinished reply preserved", "\x1b[24;1", 0, "\x1b[24;1"},
-		{"last reply wins", "\x1b[5;1R\x1b[9;1R", 9, ""},
-		{"empty", "", 0, ""},
+		{"plain reply", "\x1b[24;1R", 24, 1, ""},
+		{"multi-digit row", "\x1b[120;40R", 120, 40, ""},
+		{"type-ahead around reply", "he\x1b[24;1Rllo", 24, 1, "hello"},
+		{"type-ahead, no reply", "hello", 0, 0, "hello"},
+		{"arrow key preserved", "\x1b[A", 0, 0, "\x1b[A"},
+		{"bare esc preserved", "\x1b", 0, 0, "\x1b"},
+		{"unfinished reply preserved", "\x1b[24;1", 0, 0, "\x1b[24;1"},
+		{"last reply wins", "\x1b[5;7R\x1b[9;3R", 9, 3, ""},
+		{"empty", "", 0, 0, ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			row, rest := splitCPR([]byte(tt.in))
+			row, col, rest := splitCPR([]byte(tt.in))
 			assert.Equal(t, row, tt.wantRow)
+			assert.Equal(t, col, tt.wantCol)
 			assert.Equal(t, string(rest), tt.wantRest)
 		})
 	}
 }
 
-// Type-ahead captured by queryRow at Init (keystrokes typed before the picker
+// Type-ahead captured by queryCursor at Init (keystrokes typed before the picker
 // was ready) must be replayed ahead of live input, not dropped -- the fix for
-// lost leading characters. "he" comes from queryRow, "llo" from the input.
+// lost leading characters. "he" comes from queryCursor, "llo" from the input.
 func TestReadLoop_ReplaysPendingTypeAhead(t *testing.T) {
 	s, _, _ := newTestScreen(5, 80, 24, strings.NewReader(""))
-	s.queryRow = func() (int, []byte) { return 0, []byte("he") }
+	s.queryCursor = func() (int, int, []byte) { return 0, 0, []byte("he") }
 	fake := &fakeInputSource{bytes: [][]byte{{'l', 'l', 'o'}}}
 	s.input = fake
 

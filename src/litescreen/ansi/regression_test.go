@@ -123,3 +123,50 @@ func TestRegressionWriteToScreenZeroWidthRunes(t *testing.T) {
 	assert.EqualArrays(t, got, []rune("ex\ty"))
 	assert.Equal(t, endX, 4)
 }
+
+// A colon sub-parameter belongs to its attribute. Regression: "4:0" (underline
+// off) reset the whole style and "4:3" (curly) turned on italics.
+func TestRegressionUnderlineSubParameters(t *testing.T) {
+	bold := tcell.StyleDefault.Bold(true)
+	for in, want := range map[string]tcell.Style{
+		"\x1b[1m\x1b[4:0mX":   bold,
+		"\x1b[1;4m\x1b[4:0mX": bold,
+		"\x1b[1;4:3mX":        bold.Underline(true),
+		"\x1b[4:3;1mX":        bold.Underline(true),
+	} {
+		got := ansi.Parse(in, tcell.StyleDefault)
+		assert.Equal(t, got[0].Style, want, "%q", in)
+	}
+}
+
+// The underline colour isn't drawn, but its parameters still have to be read
+// past. Regression: they were taken for attributes, so a red underline came
+// out dim and a 0 channel reset the style.
+func TestRegressionUnderlineColourIgnored(t *testing.T) {
+	bold := tcell.StyleDefault.Bold(true)
+	for _, in := range []string{
+		"\x1b[1;58;2;255;0;9mX", "\x1b[1;58:2::255:0:9mX", "\x1b[1;58:2:255:0:9mX",
+		"\x1b[1;58;5;5mX", "\x1b[1;58:5:5mX", "\x1b[58;5;5;1mX", "\x1b[1;59mX",
+	} {
+		got := ansi.Parse(in, tcell.StyleDefault)
+		assert.Equal(t, got[0].Style, bold, "%q", in)
+	}
+}
+
+// DCS, SOS, PM and APC strings run to their ST like an OSC does. Regression:
+// only the two-byte introducer was removed, so a sixel or kitty image came
+// out as text.
+func TestRegressionControlStringsStripped(t *testing.T) {
+	for _, in := range []string{
+		"a\x1bPq#0~\x07~\x1b\\b", "a\x1bXs\x1b\\b", "a\x1b^s\x1b\\b", "a\x1b_Gi=1;AAAA\x1b\\b",
+	} {
+		assert.Equal(t, ansi.Strip(in), "ab", "%q", in)
+	}
+}
+
+// Regression: ColorReset has no RGB value and came out as "38;2;-1;-1;-1".
+func TestRegressionColorResetIsDefault(t *testing.T) {
+	st := tcell.StyleDefault.Foreground(tcell.ColorReset).Background(tcell.ColorReset)
+	assert.Equal(t, ansi.StyleToSGR(st), "")
+	assert.Equal(t, ansi.StyleToSGR(st.Bold(true)), "\x1b[1m")
+}

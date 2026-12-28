@@ -3,8 +3,8 @@
 // into a cell-based renderer like litescreen.
 //
 // Scope: SGR (CSI ... m) sequences only. Other escape sequences (cursor
-// moves, OSC, mode changes) are recognised by their CSI/OSC framing and
-// discarded -- they don't produce runes and don't affect the carried
+// moves, mode changes, OSC and DCS strings) are recognised by their framing
+// and discarded -- they don't produce runes and don't affect the carried
 // style. Bare bytes pass through as runes (UTF-8 decoded).
 //
 // Reset semantics: SGR 0 (or empty params, which CSI treats as 0) resets
@@ -156,8 +156,8 @@ func handleEscape(s string, cur, base tcell.Style) (int, tcell.Style, bool) {
 	switch c := s[1]; {
 	case c == '[':
 		return handleCSI(s, cur, base)
-	case c == ']':
-		return handleOSC(s), cur, true
+	case c == ']', c == 'P', c == 'X', c == '^', c == '_':
+		return handleString(s), cur, true
 	case c >= 0x20 && c <= 0x2f:
 		// nF escape (ECMA-35): intermediates 0x20-0x2f, then one final byte
 		// 0x30-0x7e. Charset designations like the ESC ( B in xterm's sgr0
@@ -210,13 +210,13 @@ func handleCSI(s string, cur, base tcell.Style) (int, tcell.Style, bool) {
 	return len(s), cur, true
 }
 
-// handleOSC consumes an OSC sequence (ESC ] ... ST/BEL). Returns bytes
-// consumed. OSC has no effect on SGR style.
-func handleOSC(s string) int {
+// handleString consumes a control string: OSC, DCS, SOS, PM or APC, up to
+// its ST. Returns bytes consumed. None of them affects SGR style.
+func handleString(s string) int {
 	i := 2
 	for i < len(s) {
-		// BEL terminator
-		if s[i] == 0x07 {
+		// BEL also ends an OSC, but is payload in the others
+		if s[i] == 0x07 && s[1] == ']' {
 			return i + 1
 		}
 		// ST terminator: ESC \
@@ -241,9 +241,10 @@ func applySGR(params string, cur, base tcell.Style) tcell.Style {
 		return base
 	}
 	st := cur
-	// extended-color state: when role != 0 the next params feed a 38/48
-	// (fg/bg) sub-sequence rather than the top-level switch.
-	//   role:    1 = fg (38), 2 = bg (48), 0 = none
+	// extended-color state: when role != 0 the next params feed a 38/48/58
+	// sub-sequence rather than the top-level switch.
+	//   role:    1 = fg (38), 2 = bg (48), 3 = underline colour (58, read
+	//            past but not applied), 0 = none
 	//   mode:    5 = 256-color, 2 = truecolor, 0 = awaiting selector
 	//   need:    params still expected for current sub-sequence
 	//   buf:     accumulated R,G,B (mode 2) or N (mode 5)
@@ -253,10 +254,9 @@ func applySGR(params string, cur, base tcell.Style) tcell.Style {
 	var buf [3]int
 	// scan params: parse decimal ints separated by ';' or ':'. Empty /
 	// non-numeric -> 0. Colon is the ITU T.416 sub-parameter separator
-	// (kitty-style "38:5:196"); treating it like ';' parses those correctly.
-	// Trade-off: colon sub-parameters of other attributes (e.g. "4:3" curly
-	// underline) split into standalone params -- acceptable for the git/ls
-	// colouring this package targets.
+	// (kitty-style "38:5:196"); treating it like ';' parses colours
+	// correctly. Sub-parameters of anything else belong to that attribute
+	// and are skipped, but for the 0 that turns underline off.
 	n := 0
 	for i := 0; i <= len(params); i++ {
 		if i < len(params) {
@@ -307,9 +307,10 @@ func applySGR(params string, cur, base tcell.Style) tcell.Style {
 						color = tcell.NewRGBColor(clampChannel(buf[0]), clampChannel(buf[1]), clampChannel(buf[2]))
 					}
 					if ok {
-						if role == 1 {
+						switch role {
+						case 1:
 							st = st.Foreground(color)
-						} else {
+						case 2:
 							st = st.Background(color)
 						}
 					}
@@ -358,11 +359,20 @@ func applySGR(params string, cur, base tcell.Style) tcell.Style {
 				role, mode, need, bufLen = 2, 0, 1, 0
 			case n == 49:
 				st = st.Background(tcell.ColorDefault)
+			case n == 58:
+				role, mode, need, bufLen = 3, 0, 1, 0
 			case n >= 90 && n <= 97:
 				st = st.Foreground(tcell.PaletteColor(n - 90 + 8))
 			case n >= 100 && n <= 107:
 				st = st.Background(tcell.PaletteColor(n - 100 + 8))
 			}
+		}
+		if role == 0 && i < len(params) && params[i] == ':' {
+			subs, _, _ := strings.Cut(params[i+1:], ";")
+			if n == 4 && subs == "0" {
+				st = st.Underline(false)
+			}
+			i += 1 + len(subs)
 		}
 		n = 0
 	}
@@ -430,7 +440,8 @@ func StyleToSGR(st tcell.Style) string {
 // palette uses 38;5;n and RGB colours 38;2;r;g;b.
 func appendColor(params []string, c tcell.Color, base int) []string {
 	switch {
-	case c == tcell.ColorDefault:
+	case !c.Valid():
+		// the default, or tcell's ColorReset and ColorNone
 		return params
 	case c > tcell.Color255:
 		r, g, b := c.RGB()

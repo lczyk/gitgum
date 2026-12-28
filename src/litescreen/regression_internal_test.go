@@ -19,7 +19,7 @@ import (
 // screen plus a spurious DECRST 1049 on the main buffer.
 func TestRegressionTopRowInlineFiniClearsRegion(t *testing.T) {
 	s, out, _ := newTestScreen(10, 80, 30, strings.NewReader(""))
-	s.queryRow = func() (int, []byte) { return 1, nil } // cursor on top row
+	s.queryCursor = func() (int, int, []byte) { return 1, 1, nil } // cursor on top row
 
 	require.NoError(t, s.Init())
 	assert.Equal(t, 0, s.yOrigin) // inline anchored at top: the ambiguous case
@@ -40,7 +40,7 @@ func TestRegressionResizeKeepsInlineMode(t *testing.T) {
 	termH := 30
 	s, out, _ := newTestScreen(10, 80, 30, strings.NewReader(""))
 	s.getSize = func() (int, int) { return 80, termH }
-	s.queryRow = func() (int, []byte) { return 20, nil }
+	s.queryCursor = func() (int, int, []byte) { return 20, 1, nil }
 	require.NoError(t, s.Init())
 
 	termH = 8 // shrink below the picker's 10 rows
@@ -252,5 +252,79 @@ func TestRegressionFiniEndsChannelEventsBlockedOnSend(t *testing.T) {
 	case <-done:
 	case <-time.After(2 * time.Second):
 		t.Fatal("ChannelEvents still blocked on its send after Fini")
+	}
+}
+
+// Regression: xterm's modifier code 4 was missing, so shift+alt+up arrived as
+// a plain up.
+func TestRegressionShiftAltModifier(t *testing.T) {
+	ev := mapCSI("1;4", 'A').(*tcell.EventKey)
+	assert.Equal(t, ev.Key(), tcell.KeyUp)
+	assert.Equal(t, ev.Modifiers(), tcell.ModShift|tcell.ModAlt)
+}
+
+// "ESC [" and "ESC O" introduce longer sequences, but with nothing after them
+// they are Alt-[ and Alt-O. Regression: the timeout dropped both.
+func TestRegressionAltOnSequenceIntroducers(t *testing.T) {
+	for _, r := range "[O" {
+		closed := preloaded(byte(r))
+		close(closed)
+		for name, ch := range map[string]chan byte{"timeout": preloaded(byte(r)), "closed": closed} {
+			ev, ok := parseEscape(ch).(*tcell.EventKey)
+			require.That(t, ok, "%s: Alt-%c was dropped", name, r)
+			assert.Equal(t, ev.Rune(), r)
+			assert.Equal(t, ev.Modifiers(), tcell.ModAlt)
+		}
+	}
+}
+
+// An inline region leaves output that didn't end in a newline alone and starts
+// on the next line. Regression: it started on the cursor's own line and wiped
+// what was there.
+func TestRegressionInlineKeepsPartialLine(t *testing.T) {
+	out, yOrigin, _, _ := initSequence(3, 80, 20, 6, 5)
+	assert.Equal(t, yOrigin, 6)
+	assert.Equal(t, strings.Count(string(out), "\n"), 3)
+	assert.ContainsString(t, string(out), "\x1b[7;1H\x1b[J")
+
+	// On the last row the extra newline scrolls the line up out of the way.
+	out, yOrigin, _, _ = initSequence(3, 80, 20, 20, 5)
+	assert.Equal(t, yOrigin, 17)
+	assert.Equal(t, strings.Count(string(out), "\n"), 3)
+}
+
+// The terminal echoes keys typed before Init. They are replayed as input, so
+// their echo is no reason to skip a line.
+func TestInit_TypeAheadEchoIsNotOutput(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		col, origin int
+	}{
+		{"only the echo", 3, 5},
+		{"output then the echo", 4, 6},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, _, _ := newTestScreen(3, 80, 20, strings.NewReader(""))
+			s.queryCursor = func() (int, int, []byte) { return 6, tc.col, []byte("he") }
+			require.NoError(t, s.Init())
+			defer s.Fini()
+			assert.Equal(t, s.yOrigin, tc.origin)
+		})
+	}
+}
+
+// Fini goes back to the end of a partial line, so whatever is printed next
+// carries on from there. After a resize the line may have moved, so the cursor
+// stays where the region was.
+func TestFini_ReturnsToPartialLine(t *testing.T) {
+	for _, resize := range []bool{false, true} {
+		s, out, _ := newTestScreen(3, 80, 20, strings.NewReader(""))
+		s.queryCursor = func() (int, int, []byte) { return 6, 5, nil }
+		require.NoError(t, s.Init())
+		if resize {
+			s.handleResize()
+		}
+		s.Fini()
+		assert.Equal(t, strings.HasSuffix(out.String(), "\x1b[6;5H"), !resize)
 	}
 }

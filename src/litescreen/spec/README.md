@@ -12,7 +12,7 @@ model | boundary | nodes | unique states | result
 --- | --- | --- | --- | ---
 [lifecycle.fizz](lifecycle.fizz) | terminal ownership, raw-mode failures, signals, suspend/resume and EOF | 5784 | 5054 | passed
 [reader.fizz](reader.fizz) | stop, buffered send, poll wake and reader completion | 157 | 148 | passed
-[esc.fizz](esc.fizz) | byte arrival, escape timeout and observed channel closure | 413 | 360 | passed
+[esc.fizz](esc.fizz) | byte arrival, escape timeout and observed channel closure | - | - | not rerun since Alt-[ was added
 [concurrent_callers.fizz](concurrent_callers.fizz) | two callers, once guards, mutex waits and signal cleanup | 18457 | 17360 | passed
 [rendering.fizz](rendering.fizz) | frame cache, terminal cells, cursor, resize and sync | 5150 | 3642 | passed
 
@@ -117,7 +117,7 @@ escape / timer has no fairness | ReturnsToIdle
 escape / emitted bytes unaccounted | EveryByteAccounted
 escape / close leaves parser open | NothingAfterClose
 escape / timeout emits wrong key | TimerAfterEscKeepsModifier
-escape / cut CSI emits a key | CutCSIDropped
+escape / cut CSI emits a key | CutCSIEvent
 escape / bytes excluded after timeout | SplitSequenceGivesTwoEvents
 escape / closure excluded during CSI | ClosedMidCSI
 escape / Alt modifier omitted from CSI event | AltCSIKey
@@ -152,7 +152,7 @@ lifecycle R8 retry | `TestScreen_ResumeRawFailureKeepsSuspendedAndAllowsRetry`
 concurrent callers | `TestScreen_Fini_Idempotent`, `TestScreen_InitTwiceIsRejected`, `TestScreen_InitAfterFiniIsRejected`, `TestScreen_SuspendLifecycle`, `TestScreen_FiniEndsSignalLoopQuietly`
 rendering R1-R6 | `TestFramebuf_FlushMatchesTerminalModel`, `TestRegressionFlushSanitisesControlRunes`, `TestRegressionWideRuneLastColumnBlanked`, `TestRegressionWideRuneShiftedRightReemitted`, `TestRegressionAdjacentWideRunesShiftedLeftReemitted`
 reader shutdown | `TestScreen_Fini_StopsReadLoop`, `TestScreen_FiniWakesBlockedReadLoop`, `TestFdInput_WaitReturnsOnWake`, `TestFdInput_WakeOutsideSetupIsSafe`
-escape events and timeout | `TestParseEscape_BareEsc`, `TestParseEscape_Alt`, `TestParseCSI_Malformed`, `TestParseEscape_CSIArrow`
+escape events and timeout | `TestParseEscape_BareEsc`, `TestParseEscape_Alt`, `TestParseCSI_Malformed`, `TestParseEscape_CSIArrow`, `TestRegressionAltOnSequenceIntroducers`
 
 run `go test -race ./src/litescreen/...` for these implementation checks.
 the startup ordering test was also run against the pre-fix implementation

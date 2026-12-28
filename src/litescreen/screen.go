@@ -67,11 +67,11 @@ import (
 type hooks struct {
 	enterRaw func() (restore func(), err error)
 	getSize  func() (int, int)
-	// queryRow returns the 1-indexed cursor row at Init time (0 = unknown, so
-	// fall back to bottom-anchored layout) plus any type-ahead the user typed
-	// before the screen was ready -- Init replays it into the key stream instead
-	// of dropping it.
-	queryRow    func() (row int, pending []byte)
+	// queryCursor returns the 1-indexed cursor position at Init time (0 =
+	// unknown, so fall back to bottom-anchored layout) plus any type-ahead the
+	// user typed before the screen was ready -- Init replays it into the key
+	// stream instead of dropping it.
+	queryCursor func() (row, col int, pending []byte)
 	closeIO     func()
 	notifyWinch func(chan<- os.Signal)
 	notifySig   func(chan<- os.Signal)
@@ -101,7 +101,7 @@ func realHooks(in *os.File, out *os.File) hooks {
 			}
 			return w, h
 		},
-		queryRow:    func() (int, []byte) { return queryCursorRow(in, out) },
+		queryCursor: func() (int, int, []byte) { return queryCursorPos(in, out) },
 		closeIO:     func() { in.Close(); out.Close() },
 		notifyWinch: func(ch chan<- os.Signal) { signal.Notify(ch, syscall.SIGWINCH) },
 		notifySig: func(ch chan<- os.Signal) {
@@ -380,7 +380,12 @@ type Screen struct {
 	bytesCh  chan byte
 	inputEOF bool
 
-	// pending is type-ahead captured by queryRow at Init (keystrokes typed
+	// partialCol is the cursor column to return to on the line above an inline
+	// region, when that line was left without a newline; 0 for none. A resize
+	// can move or rewrap the line, so it forgets the column.
+	partialCol int
+
+	// pending is type-ahead captured by queryCursor at Init (keystrokes typed
 	// before the screen was ready). readLoop replays it ahead of live input.
 	// Set once in Init before the readLoop goroutine starts and only touched by
 	// that goroutine after, so no lock is needed.
@@ -787,7 +792,7 @@ func headlessHooks(size func() (int, int)) hooks {
 	return hooks{
 		enterRaw:    func() (func(), error) { return func() {}, nil },
 		getSize:     size,
-		queryRow:    func() (int, []byte) { return 0, nil },
+		queryCursor: func() (int, int, []byte) { return 0, 0, nil },
 		closeIO:     func() {},
 		notifyWinch: func(chan<- os.Signal) {},
 		notifySig:   func(chan<- os.Signal) {},
@@ -813,10 +818,10 @@ func headlessHooks(size func() (int, int)) hooks {
 // SetReadDeadline on /dev/tty opened via os.OpenFile (darwin), and a
 // goroutine + blocking Read could strand a reader that later steals user
 // keystrokes.
-func queryCursorRow(in *os.File, out *os.File) (row int, pending []byte) {
+func queryCursorPos(in *os.File, out *os.File) (row, col int, pending []byte) {
 	fd := int(in.Fd())
 	if err := syscall.SetNonblock(fd, true); err != nil {
-		return 0, nil
+		return 0, 0, nil
 	}
 	defer syscall.SetNonblock(fd, false)
 
@@ -838,8 +843,8 @@ func queryCursorRow(in *os.File, out *os.File) (row int, pending []byte) {
 	}
 
 	if _, err := out.Write([]byte("\x1b[6n")); err != nil {
-		_, pending = splitCPR(got)
-		return 0, pending
+		_, _, pending = splitCPR(got)
+		return 0, 0, pending
 	}
 
 	deadline := time.Now().Add(200 * time.Millisecond)
@@ -849,7 +854,7 @@ func queryCursorRow(in *os.File, out *os.File) (row int, pending []byte) {
 			got = append(got, buf[:n]...)
 			// Stop once a *complete* CPR is in hand -- a bare typed 'R' or a
 			// half-arrived reply mustn't cut the read short.
-			if row, _ = splitCPR(got); row > 0 {
+			if row, _, _ = splitCPR(got); row > 0 {
 				break
 			}
 			continue
@@ -864,25 +869,26 @@ func queryCursorRow(in *os.File, out *os.File) (row int, pending []byte) {
 		break
 	}
 
-	row, pending = splitCPR(got)
-	return row, pending
+	row, col, pending = splitCPR(got)
+	return row, col, pending
 }
 
 // splitCPR scans b for cursor-position reports (\e[<row>;<col>R) the terminal
-// writes in reply to a DSR query. It returns the row from the last such report
-// (0 if none) and b with every report removed -- what's left is genuine
-// type-ahead. The last report wins because our fresh reply trails any stale one.
-func splitCPR(b []byte) (row int, rest []byte) {
+// writes in reply to a DSR query. It returns the position in the last such
+// report (0, 0 if none) and b with every report removed -- what's left is
+// genuine type-ahead. The last report wins because our fresh reply trails any
+// stale one.
+func splitCPR(b []byte) (row, col int, rest []byte) {
 	for i := 0; i < len(b); {
-		if r, n, ok := matchCPR(b[i:]); ok {
-			row = r
+		if r, c, n, ok := matchCPR(b[i:]); ok {
+			row, col = r, c
 			i += n
 			continue
 		}
 		rest = append(rest, b[i])
 		i++
 	}
-	return row, rest
+	return row, col, rest
 }
 
 // cprMaxDigits bounds a coordinate in a cursor-position report. No terminal
@@ -891,12 +897,12 @@ func splitCPR(b []byte) (row int, rest []byte) {
 const cprMaxDigits = 5
 
 // matchCPR reports whether b starts with a cursor-position report
-// (\e[<row>;<col>R) and, if so, the row and the byte length consumed. It
+// (\e[<row>;<col>R) and, if so, the position and the byte length consumed. It
 // deliberately rejects anything else (bare ESC, arrow keys \e[A, an unfinished
 // \e[24;1) so splitCPR preserves those bytes as type-ahead.
-func matchCPR(b []byte) (row, n int, ok bool) {
+func matchCPR(b []byte) (row, col, n int, ok bool) {
 	if len(b) < 2 || b[0] != 0x1b || b[1] != '[' {
-		return 0, 0, false
+		return 0, 0, 0, false
 	}
 	i := 2
 	rowStart := i
@@ -904,7 +910,7 @@ func matchCPR(b []byte) (row, n int, ok bool) {
 		i++
 	}
 	if i == rowStart || i-rowStart > cprMaxDigits || i >= len(b) || b[i] != ';' {
-		return 0, 0, false
+		return 0, 0, 0, false
 	}
 	for _, c := range b[rowStart:i] {
 		row = row*10 + int(c-'0')
@@ -915,9 +921,12 @@ func matchCPR(b []byte) (row, n int, ok bool) {
 		i++
 	}
 	if i == colStart || i-colStart > cprMaxDigits || i >= len(b) || b[i] != 'R' {
-		return 0, 0, false
+		return 0, 0, 0, false
 	}
-	return row, i + 1, true // +1 for 'R'
+	for _, c := range b[colStart:i] {
+		col = col*10 + int(c-'0')
+	}
+	return row, col, i + 1, true // +1 for 'R'
 }
 
 // Init enters raw mode, lays out the region, and starts the input and signal
@@ -958,9 +967,9 @@ func (s *Screen) Init() error {
 	s.restore = restore
 
 	w, termH := s.getSize()
-	cursorRow, pending := s.queryRow()
+	cursorRow, cursorCol, pending := s.queryCursor()
 	s.pending = pending
-	s.takeOver(w, termH, cursorRow)
+	s.takeOver(w, termH, cursorRow, cursorCol)
 
 	if s.input == nil {
 		s.input = inputFor(s.in)
@@ -975,11 +984,11 @@ func (s *Screen) Init() error {
 }
 
 // initSequence is the pure-byte composition for Init: given the user's
-// height policy, current terminal size, and current cursor row (1-indexed,
-// 0 = unknown), returns the byte stream to emit, the resolved yOrigin, a
-// fresh framebuf, and the resolved render mode. Pulled out of Init so the
-// byte stream is testable without /dev/tty + raw mode + signals.
-func initSequence(height, termW, termH, cursorRow int) (out []byte, yOrigin int, fb *framebuf, fullscreen bool) {
+// height policy, current terminal size, and current cursor position
+// (1-indexed, 0 = unknown), returns the byte stream to emit, the resolved
+// yOrigin, a fresh framebuf, and the resolved render mode. Pulled out of Init
+// so the byte stream is testable without /dev/tty + raw mode + signals.
+func initSequence(height, termW, termH, cursorRow, cursorCol int) (out []byte, yOrigin int, fb *framebuf, fullscreen bool) {
 	rows, fullscreen := resolveHeight(height, termH)
 	fb = newFramebuf(termW, rows)
 	var buf bytes.Buffer
@@ -990,18 +999,25 @@ func initSequence(height, termW, termH, cursorRow int) (out []byte, yOrigin int,
 	} else {
 		// Inline: emit (rows-1) newlines from current cursor position to
 		// scroll content up if needed, leaving `rows` rows free for the
-		// region. Region anchors at the cursor's current row when there's
-		// space below; otherwise it sticks to the bottom of the terminal.
+		// region. Region anchors at the cursor's current row, or the next one
+		// if that row holds text, when there's space below; otherwise it
+		// sticks to the bottom of the terminal.
 		buf.WriteString("\x1b[?25l")
+		anchor := cursorRow
+		if anchor <= 0 || anchor > termH {
+			anchor = termH
+		}
+		if cursorCol > 1 {
+			// The line holds output that didn't end in a newline. Keep it and
+			// start on the next one.
+			buf.WriteString("\r\n")
+			anchor = min(anchor+1, termH)
+		}
 		for range rows - 1 {
 			buf.WriteByte('\n')
 		}
 		// finalRow = where cursor lands after the newlines (1-indexed).
 		// yOrigin = first row of region (0-indexed) = finalRow - rows.
-		anchor := cursorRow
-		if anchor <= 0 || anchor > termH {
-			anchor = termH
-		}
 		finalRow := min(anchor+rows-1, termH)
 		yOrigin = finalRow - rows
 		fmt.Fprintf(&buf, "\x1b[%d;1H\x1b[J", yOrigin+1)
@@ -1057,6 +1073,9 @@ func (s *Screen) handBack() {
 			s.out.Write([]byte(disablePaste))
 		}
 		s.out.Write(finiSequence(s.fullscreen, s.yOrigin))
+		if s.partialCol > 0 {
+			fmt.Fprintf(s.out, "\x1b[%d;%dH", s.yOrigin, s.partialCol)
+		}
 	}
 	if s.restore != nil {
 		s.restore()
@@ -1065,12 +1084,22 @@ func (s *Screen) handBack() {
 }
 
 // takeOver sets the terminal up for drawing: raw mode is already entered by
-// the caller; this lays out the region for the current size and cursor row,
-// applies paste mode, and installs or invalidates the grid. Caller holds mu.
-func (s *Screen) takeOver(termW, termH, cursorRow int) {
-	out, yOrigin, fb, fullscreen := initSequence(s.height, termW, termH, cursorRow)
+// the caller; this lays out the region for the current size and cursor
+// position, applies paste mode, and installs or invalidates the grid. Caller
+// holds mu, and has set pending.
+func (s *Screen) takeOver(termW, termH, cursorRow, cursorCol int) {
+	if cursorCol-1 <= len(s.pending) {
+		// Nothing left of the cursor but the echo of the type-ahead, which is
+		// about to be replayed: the line is free.
+		cursorCol = 1
+	}
+	out, yOrigin, fb, fullscreen := initSequence(s.height, termW, termH, cursorRow, cursorCol)
 	s.yOrigin = yOrigin
 	s.fullscreen = fullscreen
+	s.partialCol = 0
+	if !fullscreen && cursorCol > 1 && cursorCol < termW {
+		s.partialCol = cursorCol
+	}
 	if s.fb != nil && s.fb.width == fb.width && s.fb.height == fb.height {
 		// Same grid: keep the back buffer, forget what the terminal showed.
 		s.fb.invalidate()
@@ -1132,12 +1161,12 @@ func (s *Screen) Resume() error {
 		return fmt.Errorf("raw mode: %w", err)
 	}
 	w, termH := s.getSize()
-	cursorRow, pending := s.queryRow()
+	cursorRow, cursorCol, pending := s.queryCursor()
 
 	s.restore = restore
 	s.pending = pending
 	prevW, prevH := s.fb.width, s.fb.height
-	s.takeOver(w, termH, cursorRow)
+	s.takeOver(w, termH, cursorRow, cursorCol)
 	resized := s.fb.width != prevW || s.fb.height != prevH
 	s.suspended = false
 
@@ -1524,6 +1553,7 @@ func (s *Screen) handleResize() (int, int) {
 	w, termH := s.getSize()
 	out, yOrigin, rows := resizeSequence(s.height, w, termH, s.fb.width, s.yOrigin, s.fullscreen)
 	s.yOrigin = yOrigin
+	s.partialCol = 0
 	s.out.Write(out)
 	s.fb.resize(w, rows)
 	return w, rows
@@ -1664,19 +1694,25 @@ func withAlt(ev tcell.Event) tcell.Event {
 
 // parseCSI reads bytes after "ESC [" until a final byte (0x40-0x7e) and
 // dispatches to a tcell key. Recognised: arrows, Home, End, PgUp, PgDn,
-// Insert, Delete, F1-F12.
+// Insert, Delete, F1-F12. With nothing after it, "ESC [" is Alt-[.
 func parseCSI(ch <-chan byte) tcell.Event {
 	var params []byte
+	cut := func() tcell.Event {
+		if len(params) == 0 {
+			return tcell.NewEventKey(tcell.KeyRune, '[', tcell.ModAlt)
+		}
+		return nil
+	}
 	timer := time.NewTimer(escTimeout)
 	defer timer.Stop()
 
 	for {
 		select {
 		case <-timer.C:
-			return nil
+			return cut()
 		case b, ok := <-ch:
 			if !ok {
-				return nil
+				return cut()
 			}
 			if b >= 0x40 && b <= 0x7e {
 				return mapCSI(string(params), b)
@@ -1692,7 +1728,8 @@ func parseCSI(ch <-chan byte) tcell.Event {
 func mapCSI(params string, final byte) tcell.Event {
 	// xterm encodes modifiers as a second parameter: "1;<mod>" before the
 	// letter finals (the 1 is a placeholder), "<key>;<mod>" before '~'.
-	// Codes: 2=shift, 3=alt, 5=ctrl, 6=shift+ctrl, 7=alt+ctrl, 8=all.
+	// Codes: 2=shift, 3=alt, 4=shift+alt, 5=ctrl, 6=shift+ctrl, 7=alt+ctrl,
+	// 8=all.
 	mod := tcell.ModNone
 	if key, modStr, ok := strings.Cut(params, ";"); ok {
 		params = key
@@ -1701,6 +1738,8 @@ func mapCSI(params string, final byte) tcell.Event {
 			mod = tcell.ModShift
 		case "3":
 			mod = tcell.ModAlt
+		case "4":
+			mod = tcell.ModShift | tcell.ModAlt
 		case "5":
 			mod = tcell.ModCtrl
 		case "6":
@@ -1761,16 +1800,18 @@ var tildeKeys = map[string]tcell.Key{
 // parseSS3 handles "ESC O X" sequences. tmux, emacs, and some terminal
 // configs emit SS3-form arrow keys (\x1bOA etc.) instead of the more common
 // CSI form (\x1b[A). Both must work, so we map the same final bytes here as
-// in parseCSI. F1-F4 arrive this way in application keypad mode.
+// in parseCSI. F1-F4 arrive this way in application keypad mode. With nothing
+// after it, "ESC O" is Alt-O.
 func parseSS3(ch <-chan byte) tcell.Event {
+	altO := tcell.NewEventKey(tcell.KeyRune, 'O', tcell.ModAlt)
 	timer := time.NewTimer(escTimeout)
 	defer timer.Stop()
 	select {
 	case <-timer.C:
-		return nil
+		return altO
 	case b, ok := <-ch:
 		if !ok {
-			return nil
+			return altO
 		}
 		switch b {
 		case 'A':

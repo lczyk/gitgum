@@ -166,7 +166,7 @@ func TestScreen_ResumeReplaysTypeAhead(t *testing.T) {
 	go s.ChannelEvents(events, nil)
 
 	require.NoError(t, s.Suspend())
-	s.queryRow = func() (int, []byte) { return 0, []byte("zq") }
+	s.queryCursor = func() (int, int, []byte) { return 0, 0, []byte("zq") }
 	require.NoError(t, s.Resume())
 	assert.Equal(t, recvKey(t, events).Rune(), 'z')
 	assert.Equal(t, recvKey(t, events).Rune(), 'q')
@@ -177,13 +177,13 @@ func TestScreen_ResumeReplaysTypeAhead(t *testing.T) {
 func TestScreen_ResumeReanchorsInline(t *testing.T) {
 	s, out, _ := newTestScreen(5, 80, 24, strings.NewReader(""))
 	s.input = &gatedInput{}
-	s.queryRow = func() (int, []byte) { return 5, nil }
+	s.queryCursor = func() (int, int, []byte) { return 5, 1, nil }
 	require.NoError(t, s.Init())
 	defer s.Fini()
 	assert.Equal(t, s.yOrigin, 4)
 
 	require.NoError(t, s.Suspend())
-	s.queryRow = func() (int, []byte) { return 10, nil }
+	s.queryCursor = func() (int, int, []byte) { return 10, 1, nil }
 	out.Reset()
 	require.NoError(t, s.Resume())
 	assert.Equal(t, s.yOrigin, 9)
@@ -364,7 +364,7 @@ func TestScreen_SignalInsideSuspendReraisesRestored(t *testing.T) {
 // The same window exists in Resume, between entering raw mode and taking
 // the terminal under the lock: a signal there sees the screen as suspended,
 // restores nothing, and re-raises onto a raw terminal. The signal is
-// injected from queryRow, which Resume calls after enterRaw.
+// injected from queryCursor, which Resume calls after enterRaw.
 func TestScreen_SignalInsideResumeReraisesRestored(t *testing.T) {
 	s, _, _ := newTestScreen(5, 80, 24, strings.NewReader(""))
 	tr := &rawTracker{}
@@ -376,10 +376,10 @@ func TestScreen_SignalInsideResumeReraisesRestored(t *testing.T) {
 	defer s.Fini()
 	require.NoError(t, s.Suspend())
 
-	s.queryRow = func() (int, []byte) {
+	s.queryCursor = func() (int, int, []byte) {
 		s.sigCh <- syscall.SIGTERM
 		time.Sleep(20 * time.Millisecond)
-		return 0, nil
+		return 0, 0, nil
 	}
 	require.NoError(t, s.Resume())
 	select {

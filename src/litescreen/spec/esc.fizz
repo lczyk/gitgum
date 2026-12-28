@@ -17,7 +17,8 @@ action_options:
 #
 # Bytes are abstracted to four classes: ESC, '[' (CSI introducer), a CSI
 # final byte, and a plain rune. Events to: esc, alt-rune, rune, csi key,
-# dropped (a cut sequence yields nil).
+# alt-[ (an introducer with nothing after it), dropped (a cut sequence yields
+# nil).
 # close means the parser observes a drained, closed channel; bytes buffered
 # before that observation remain eligible. key mappings, UTF-8 and SS3 are
 # excluded. the model tracks outer Alt modifiers separately from mappings.
@@ -29,12 +30,13 @@ action_options:
 # R3:  WHILE waiting after ESC, WHEN the timer fires, THE SYSTEM SHALL
 #      emit esc with any outer Alt modifier and treat following bytes afresh.
 # R4:  WHILE inside a CSI sequence, WHEN the timer fires or the channel
-#      closes, THE SYSTEM SHALL drop the sequence (no event).
+#      closes, THE SYSTEM SHALL emit alt-[ if nothing followed the
+#      introducer, and otherwise drop the sequence (no event).
 # R5:  WHEN the channel has closed, THE SYSTEM SHALL NOT consume bytes.
 
 Byte = enum('ESC', 'BRACKET', 'FINAL', 'RUNE')
 State = enum('IDLE', 'AFTER_ESC', 'CSI', 'CLOSED')
-Ev = enum('ESC', 'ALT_ESC', 'ALT_RUNE', 'RUNE', 'CSI_KEY', 'ALT_CSI_KEY', 'DROPPED')
+Ev = enum('ESC', 'ALT_ESC', 'ALT_RUNE', 'RUNE', 'CSI_KEY', 'ALT_CSI_KEY', 'ALT_BRACKET', 'DROPPED')
 
 MAX_BYTES = 4
 
@@ -48,6 +50,7 @@ action Init:
     splits = 0          # sequences cut by the timer or the close
     closed = False
     closed_in_csi = False
+    csi_params = 0      # bytes since the CSI introducer
 
 atomic func emit(ev, n):
     if alt and ev == Ev.ESC:
@@ -77,12 +80,13 @@ atomic action Byte:
             alt = True
         elif b == Byte.BRACKET:
             state = State.CSI
+            csi_params = 0
         else:
             emit(Ev.ALT_RUNE, pending)
     elif state == State.CSI:
         pending += 1
         if b == Byte.ESC:
-            pass            # a parameter byte; the sequence continues
+            csi_params += 1     # a parameter byte; the sequence continues
         else:
             emit(Ev.CSI_KEY, pending)
 
@@ -92,6 +96,8 @@ atomic fair action Timer:
     splits += 1
     if state == State.AFTER_ESC:
         emit(Ev.ESC, pending)
+    elif csi_params == 0:
+        emit(Ev.ALT_BRACKET, pending)
     else:
         emit(Ev.DROPPED, pending)
 
@@ -102,6 +108,8 @@ atomic action Close:
     closed = True
     if state == State.AFTER_ESC:
         emit(Ev.ESC, pending)
+    elif state == State.CSI and csi_params == 0:
+        emit(Ev.ALT_BRACKET, pending)
     elif state == State.CSI:
         emit(Ev.DROPPED, pending)
     state = State.CLOSED
@@ -124,13 +132,14 @@ transition assertion TimerAfterEscKeepsModifier(before, after):  # R3
     expected = Ev.ALT_ESC if before.alt else Ev.ESC
     return after.events[-1] == expected and after.state == State.IDLE
 
-transition assertion CutCSIDropped(before, after):           # R4
+transition assertion CutCSIEvent(before, after):             # R4
     if before.state != State.CSI or after.state == State.CSI:
         return True
     if len(after.events) == len(before.events):
         return True
     if after.splits > before.splits or after.state == State.CLOSED:
-        return after.events[-1] == Ev.DROPPED
+        expected = Ev.ALT_BRACKET if before.csi_params == 0 else Ev.DROPPED
+        return after.events[-1] == expected
     return True
 
 exists assertion SplitSequenceGivesTwoEvents:

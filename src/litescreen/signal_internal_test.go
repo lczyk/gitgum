@@ -125,13 +125,13 @@ func TestScreen_SignalRegisteredBeforeRawMode(t *testing.T) {
 	s.notifySig = func(chan<- os.Signal) { registered = true }
 	rawAtRaise := make(chan bool, 1)
 	s.raiseSignal = func(os.Signal) { rawAtRaise <- tr.raw }
-	s.queryRow = func() (int, []byte) {
+	s.queryCursor = func() (int, int, []byte) {
 		select {
 		case s.sigCh <- syscall.SIGINT:
 		default:
 			t.Error("no signal channel to deliver to during Init")
 		}
-		return 0, nil
+		return 0, 0, nil
 	}
 	require.NoError(t, s.Init())
 	defer s.Fini()

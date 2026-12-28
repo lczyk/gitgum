@@ -29,7 +29,7 @@ func FuzzSplitCPR(f *testing.F) {
 		f.Add([]byte(seed))
 	}
 	f.Fuzz(func(t *testing.T, in []byte) {
-		row, rest := splitCPR(in)
+		row, _, rest := splitCPR(in)
 		if row < 0 {
 			t.Fatalf("negative row %d from %q", row, in)
 		}
