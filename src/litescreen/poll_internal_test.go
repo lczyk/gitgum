@@ -133,3 +133,48 @@ func TestScreen_FiniWakesBlockedReadLoop(t *testing.T) {
 	s.Fini()
 	assert.That(t, time.Since(start) < 100*time.Millisecond, "fini took %v", time.Since(start))
 }
+
+// Both ways of waiting are tested on every platform, though each one uses
+// only one of them.
+func TestReadable(t *testing.T) {
+	impls := map[string]func(time.Duration, []int) []bool{
+		"poll":   pollReadable,
+		"select": selectReadable,
+	}
+	for name, readable := range impls {
+		t.Run(name, func(t *testing.T) {
+			quiet, _ := pipeInput(t)
+			fed, pw := pipeInput(t)
+			fds := []int{quiet.fd, fed.fd}
+
+			start := time.Now()
+			assert.EqualArrays(t, readable(30*time.Millisecond, fds), []bool{false, false})
+			assert.That(t, time.Since(start) >= 30*time.Millisecond, "must hold for the timeout with nothing to read")
+			assert.EqualArrays(t, readable(-time.Second, fds), []bool{false, false})
+
+			pw.Write([]byte("x"))
+			assert.EqualArrays(t, readable(time.Second, fds), []bool{false, true})
+		})
+	}
+}
+
+// A descriptor too large for select's set must not panic.
+func TestSelectReadable_LargeFd(t *testing.T) {
+	assert.EqualArrays(t, selectReadable(time.Second, []int{1 << 20}), []bool{false})
+}
+
+// Regression: on darwin poll(2) returns at once for /dev/tty, so an idle
+// picker used a full core. Pipes don't show it, hence the real terminal.
+func TestRegressionWaitHoldsOnTTY(t *testing.T) {
+	tty, err := os.Open("/dev/tty")
+	if err != nil {
+		t.Skip("no terminal:", err)
+	}
+	defer tty.Close()
+	start := time.Now()
+	ready := waitReadable(50*time.Millisecond, int(tty.Fd()))
+	if ready[0] && time.Since(start) >= time.Millisecond {
+		t.Skip("someone is typing")
+	}
+	assert.That(t, time.Since(start) >= 50*time.Millisecond, "wait on a quiet terminal ended after %v", time.Since(start))
+}

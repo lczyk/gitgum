@@ -27,6 +27,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -149,7 +150,59 @@ const (
 // of exiting.
 var errNoData = errors.New("nonblocking read: no data ready")
 
-// fdInput wraps an *os.File with raw nonblocking syscall.Read and a poll(2)
+// waitReadable blocks until one of fds has input or timeout passes, and
+// reports which are ready. A signal ends the wait early with none ready.
+//
+// darwin needs select(2): its poll(2) doesn't support devices and returns at
+// once for /dev/tty, so a loop around it would spin.
+func waitReadable(timeout time.Duration, fds ...int) []bool {
+	if runtime.GOOS == "darwin" {
+		return selectReadable(timeout, fds)
+	}
+	return pollReadable(timeout, fds)
+}
+
+func pollReadable(timeout time.Duration, fds []int) []bool {
+	set := make([]unix.PollFd, len(fds))
+	for i, fd := range fds {
+		set[i] = unix.PollFd{Fd: int32(fd), Events: unix.POLLIN}
+	}
+	ready := make([]bool, len(fds))
+	// Rounded up, so a wait never ends just short of a deadline.
+	ms := (max(timeout, 0) + time.Millisecond - 1) / time.Millisecond
+	if n, err := unix.Poll(set, int(ms)); err != nil || n == 0 {
+		return ready
+	}
+	for i := range set {
+		ready[i] = set[i].Revents != 0
+	}
+	return ready
+}
+
+func selectReadable(timeout time.Duration, fds []int) []bool {
+	ready := make([]bool, len(fds))
+	var set unix.FdSet
+	highest := 0
+	for _, fd := range fds {
+		if fd >= unix.FD_SETSIZE {
+			// Doesn't fit in the set: pace the caller's reads instead.
+			time.Sleep(min(max(timeout, 0), pollInterval))
+			return ready
+		}
+		set.Set(fd)
+		highest = max(highest, fd)
+	}
+	tv := unix.NsecToTimeval(max(timeout, 0).Nanoseconds())
+	if n, err := unix.Select(highest+1, &set, nil, nil, &tv); err != nil || n == 0 {
+		return ready
+	}
+	for i, fd := range fds {
+		ready[i] = set.IsSet(fd)
+	}
+	return ready
+}
+
+// fdInput wraps an *os.File with raw nonblocking syscall.Read and a blocking
 // wait. Production uses this for /dev/tty so close(fd) interrupts the
 // reader cleanly (close alone doesn't unblock a stranded blocking read on
 // darwin).
@@ -159,7 +212,7 @@ var errNoData = errors.New("nonblocking read: no data ready")
 // clears O_NONBLOCK and turns syscall.Read back into a blocking call,
 // stranding readLoop until kernel data arrives.
 //
-// wait polls the fd together with the read end of a private pipe; wake
+// wait watches the fd together with the read end of a private pipe; wake
 // writes a byte to the other end, which is how Fini gets a blocked wait to
 // return from another goroutine. The pipe lives from setup to teardown; mu
 // keeps wake from touching descriptors that are not (or no longer) ours.
@@ -211,21 +264,19 @@ func (i *fdInput) read(buf []byte) (int, error) {
 
 // wait blocks until the fd is readable, wake is called, or timeout passes.
 // A wake byte is drained so the next wait blocks again. EINTR (a SIGWINCH
-// landing mid-poll) just returns early; the caller loops.
+// landing mid-wait) just returns early; the caller loops.
 func (i *fdInput) wait(timeout time.Duration) {
 	i.mu.Lock()
 	wakeR := i.wakeR
 	i.mu.Unlock()
-	fds := []unix.PollFd{{Fd: int32(i.fd), Events: unix.POLLIN}}
-	if wakeR >= 0 {
-		fds = append(fds, unix.PollFd{Fd: int32(wakeR), Events: unix.POLLIN})
-	}
-	n, err := unix.Poll(fds, int(timeout/time.Millisecond))
-	if err != nil || n == 0 || len(fds) < 2 || fds[1].Revents == 0 {
+	if wakeR < 0 {
+		waitReadable(timeout, i.fd)
 		return
 	}
-	var drain [16]byte
-	unix.Read(wakeR, drain[:])
+	if ready := waitReadable(timeout, i.fd, wakeR); ready[1] {
+		var drain [16]byte
+		unix.Read(wakeR, drain[:])
+	}
 }
 
 // wake makes a concurrent wait return. Safe to call at any time; outside
@@ -757,8 +808,8 @@ func headlessHooks(size func() (int, int)) hooks {
 // stray one (e.g. a stale reply from a prior query) is dropped rather than
 // replayed as junk keys.
 //
-// Reads via raw syscall.Read on the fd in non-blocking mode, waiting in
-// poll(2) between reads; *os.File's runtime poller doesn't reliably support
+// Reads via raw syscall.Read on the fd in non-blocking mode, blocking in
+// waitReadable between reads; *os.File's runtime poller doesn't reliably support
 // SetReadDeadline on /dev/tty opened via os.OpenFile (darwin), and a
 // goroutine + blocking Read could strand a reader that later steals user
 // keystrokes.
@@ -806,8 +857,7 @@ func queryCursorRow(in *os.File, out *os.File) (row int, pending []byte) {
 		if err == syscall.EAGAIN || err == syscall.EWOULDBLOCK {
 			// Block until the reply lands or the deadline passes; EINTR
 			// just comes back around to the deadline check.
-			fds := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
-			unix.Poll(fds, int(time.Until(deadline)/time.Millisecond)+1)
+			waitReadable(time.Until(deadline), fd)
 			continue
 		}
 		// EOF (0, nil) or a real error: no reply is coming.
