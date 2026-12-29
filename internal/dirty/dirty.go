@@ -11,6 +11,7 @@ package dirty
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/lczyk/gitgum/internal/git"
@@ -22,6 +23,7 @@ import (
 // The scan arrives already parsed rather than as raw text -- see git.Repo.Status.
 type Repo interface {
 	Status(opt git.ScanOpts) (branch string, entries []git.Entry, err error)
+	RunRaw(args ...string) (string, string, error)
 	RunWrite(args ...string) (string, string, error)
 	InProgress() (operation string, yes bool)
 }
@@ -34,6 +36,7 @@ type Plan struct {
 	Tracked   []string // staged or unstaged changes to tracked files
 	Untracked []string // files git does not know about, excluding ignored
 	Ignored   []string // files .gitignore covers, always listed, discarded only on request
+	Nested    []string // untracked git repos inside this one, which a discard leaves alone
 
 	// Codes is the porcelain code each path arrived with, for callers that
 	// show one. A rename's halves get R< and R> rather than the shared code,
@@ -109,6 +112,9 @@ func group(entries []git.Entry) Plan {
 	for _, e := range entries {
 		code := string(e.X) + string(e.Y)
 		switch {
+		case e.Untracked() && strings.HasSuffix(e.Path, "/"):
+			// Every other untracked directory is listed file by file.
+			add(&p.Nested, e.Path, code)
 		case e.Untracked():
 			add(&p.Untracked, e.Path, code)
 		case e.Ignored():
@@ -141,6 +147,9 @@ func (p Plan) Discard(r Repo, o Options) error {
 	// Clean before the reset, which also takes back edits to the ignore rules that
 	// Scan went by.
 	if o.Untracked && (len(p.Untracked) > 0 || len(p.Ignored) > 0) {
+		if err := p.keepsDirectory(r, o); err != nil {
+			return err
+		}
 		if _, stderr, err := r.RunWrite(cleanArgs(o.Ignored)...); err != nil {
 			return fmt.Errorf("removing untracked files: %w: %s", err, strings.TrimSpace(stderr))
 		}
@@ -149,6 +158,37 @@ func (p Plan) Discard(r Repo, o Options) error {
 		if _, stderr, err := r.RunWrite("reset", "--hard"); err != nil {
 			return fmt.Errorf("discarding tracked changes: %w: %s", err, strings.TrimSpace(stderr))
 		}
+	}
+	return nil
+}
+
+// keepsDirectory refuses a clean that would remove the subdirectory gg runs in, since
+// git fails part-way through that. A subdirectory is removed unless it holds a tracked
+// file, or holds or is inside a nested repo or an ignored path that stays.
+func (p Plan) keepsDirectory(r Repo, o Options) error {
+	prefix, _, err := r.RunRaw("rev-parse", "--show-prefix")
+	prefix = strings.TrimSuffix(prefix, "\n")
+	if err != nil {
+		return fmt.Errorf("finding the current directory in the repo: %w", err)
+	}
+	if prefix == "" {
+		return nil
+	}
+	stays := p.Nested
+	if !o.Ignored {
+		stays = slices.Concat(p.Nested, p.Ignored)
+	}
+	if slices.ContainsFunc(stays, func(path string) bool {
+		return strings.HasPrefix(path, prefix) || strings.HasSuffix(path, "/") && strings.HasPrefix(prefix, path)
+	}) {
+		return nil
+	}
+	tracked, _, err := r.RunRaw("ls-files", "--", ".")
+	if err != nil {
+		return fmt.Errorf("listing the tracked files in %s: %w", prefix, err)
+	}
+	if tracked == "" {
+		return fmt.Errorf("nothing discarded, since that would remove the current directory (%s); run it from another one", prefix)
 	}
 	return nil
 }

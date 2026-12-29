@@ -136,6 +136,7 @@ const maxDirtyPromptLines = 40
 func printDirty(out io.Writer, plan dirty.Plan, opts dirty.Options) {
 	fmt.Fprintf(out, "Uncommitted changes (%d)%s\n", plan.Count(opts), planSummary(plan, opts))
 	filetree.Tree(out, planItems(plan, opts), treeOpts(maxDirtyPromptLines))
+	printNested(out, plan)
 }
 
 // dirtyStashOption is the stash row, shared so tests name the row rather than

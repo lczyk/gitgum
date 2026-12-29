@@ -118,6 +118,8 @@ func (f *fakeRepo) Status(opt git.ScanOpts) (string, []git.Entry, error) {
 	return "", f.entries, nil
 }
 
+func (f *fakeRepo) RunRaw(...string) (string, string, error) { return "", "", nil }
+
 func (f *fakeRepo) RunWrite(args ...string) (string, string, error) {
 	f.writes = append(f.writes, args)
 	return "", "", nil

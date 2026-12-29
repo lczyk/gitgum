@@ -288,3 +288,61 @@ func TestDiscardRefusesDuringRealMerge(t *testing.T) {
 	_, stillInProgress := repo.InProgress()
 	assert.That(t, stillInProgress, "the merge must survive the refusal")
 }
+
+// REGRESSION: in an untracked directory, git clean removed the directory it ran in and
+// failed part-way, so some files were gone and the tracked changes were still there.
+func TestDiscardRefusesToRemoveItsOwnDirectory(t *testing.T) {
+	t.Parallel()
+	_, dir := newDirtyRepo(t, func(t *testing.T, dir string) {
+		write(t, dir, "mod.txt", "changed\n")
+		write(t, dir, "loose.txt", "x\n")
+		write(t, dir, "new/deeper/file.txt", "x\n")
+		write(t, dir, "ignored_dir/only.txt", "x\n")
+		write(t, dir, " keep/file.txt", "x\n")
+		write(t, dir, "keep/ignored_file", "x\n")
+		require.NoError(t, os.Mkdir(filepath.Join(dir, "empty"), 0o755))
+	})
+	opt := Options{Tracked: true, Untracked: true}
+	for _, sub := range []string{"new", "new/deeper", "empty", " keep"} {
+		repo := git.Repo{Dir: filepath.Join(dir, sub)}
+		plan, err := Scan(repo)
+		require.NoError(t, err)
+		require.Error(t, plan.Discard(repo, opt), "run it from another one")
+		after, err := Scan(repo)
+		require.NoError(t, err, sub)
+		assert.Equal(t, after.Count(opt), plan.Count(opt), sub)
+	}
+
+	// ignored files and nested repos stay, and so do their directories
+	write(t, dir, "outer/loose.txt", "x\n")
+	write(t, dir, "outer/nested/file.txt", "x\n")
+	temp_repo.RunGit(t, filepath.Join(dir, "outer", "nested"), "init", "-q")
+	for _, sub := range []string{"outer", "ignored_dir"} {
+		repo := git.Repo{Dir: filepath.Join(dir, sub)}
+		plan, err := Scan(repo)
+		require.NoError(t, err)
+		err = plan.Discard(repo, opt)
+		require.That(t, err == nil, "%s: %v", sub, err)
+		after, err := Scan(repo)
+		require.NoError(t, err)
+		assert.Equal(t, after.Count(opt), 0)
+	}
+}
+
+// REGRESSION: git clean leaves nested repos alone, but they were listed and counted
+// as files to discard.
+func TestScanLeavesNestedReposOut(t *testing.T) {
+	t.Parallel()
+	repo, dir := newDirtyRepo(t, func(t *testing.T, dir string) {
+		write(t, dir, "loose.txt", "x\n")
+		write(t, dir, "nested/file.txt", "x\n")
+		temp_repo.RunGit(t, filepath.Join(dir, "nested"), "init", "-q")
+	})
+	plan, err := Scan(repo)
+	require.NoError(t, err)
+	assert.EqualArrays(t, plan.Untracked, []string{"loose.txt"})
+	assert.EqualArrays(t, plan.Nested, []string{"nested/"})
+	require.NoError(t, plan.Discard(repo, Options{Tracked: true, Untracked: true}))
+	_, err = os.Stat(filepath.Join(dir, "nested", "file.txt"))
+	assert.NoError(t, err)
+}

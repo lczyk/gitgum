@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/lczyk/gitgum/internal/dirty"
+	"github.com/lczyk/gitgum/internal/strutil"
 	"github.com/lczyk/gitgum/src/filetree"
 )
 
@@ -32,6 +33,11 @@ func (c *CleanCommand) Execute(args []string) error {
 	}
 
 	if plan.Count(opts) == 0 {
+		if len(plan.Nested) > 0 {
+			fmt.Fprintln(c.out(), "Nothing to clean")
+			printNested(c.out(), plan)
+			return nil
+		}
 		fmt.Fprintln(c.out(), "Nothing to clean (working tree is clean)")
 		return nil
 	}
@@ -74,6 +80,18 @@ func printPlan(out io.Writer, plan dirty.Plan, opts dirty.Options) {
 	if !opts.Ignored && len(plan.Ignored) > 0 {
 		fmt.Fprintf(out, "  (%d ignored file(s) left alone; --ignored includes them)\n", len(plan.Ignored))
 	}
+	printNested(out, plan)
+}
+
+func printNested(out io.Writer, plan dirty.Plan) {
+	if len(plan.Nested) == 0 {
+		return
+	}
+	names := make([]string, len(plan.Nested))
+	for i, path := range plan.Nested {
+		names[i] = strutil.Printable(path)
+	}
+	fmt.Fprintf(out, "  (git repo(s) left alone: %s)\n", strings.Join(names, ", "))
 }
 
 // planItems is the plan's selected groups as one list to draw, each path
