@@ -2,13 +2,17 @@ package commands
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/lczyk/gitgum/internal/git"
+	"github.com/lczyk/gitgum/internal/ui"
 )
 
 // ReleaseCommand bumps the repo's VERSION or REVISION file,
@@ -41,6 +45,9 @@ func (r *ReleaseCommand) Execute(args []string) error {
 	if err != nil {
 		return err
 	}
+	// Git lists and takes paths relative to its directory, so run it from the root.
+	r.Repo = git.Repo{Dir: root}
+	repo = r.repo()
 	versionPath := filepath.Join(root, versionFileName)
 	revisionPath := filepath.Join(root, revisionFileName)
 	hasVersion := regularFileExists(versionPath)
@@ -94,7 +101,7 @@ func (r *ReleaseCommand) Execute(args []string) error {
 		tags             []string
 	)
 	if isRevision {
-		header, prefixes, current, err = readVersion(revisionPath)
+		header, prefixes, current, err = committedVersion(repo, revisionPath)
 		if err != nil {
 			return err
 		}
@@ -104,7 +111,7 @@ func (r *ReleaseCommand) Execute(args []string) error {
 		}
 		tags = buildRevisionTags(next, prefixes)
 	} else {
-		header, prefixes, current, err = readVersion(versionPath)
+		header, prefixes, current, err = committedVersion(repo, versionPath)
 		if err != nil {
 			return err
 		}
@@ -131,61 +138,76 @@ func (r *ReleaseCommand) Execute(args []string) error {
 
 	fmt.Fprintf(r.out(), "Bumping %s -> %s\n", current, next)
 
-	var editedPaths []string
-	if !isRevision {
+	versionFile, bumped := versionPath, versionFileName
+	var picks []versionMention
+	if isRevision {
+		versionFile, bumped = revisionPath, revisionFileName
+	} else {
 		mentions, err := scanVersionMentions(repo, root, current)
 		if err != nil {
-			return err
+			return intr.or(err)
 		}
-		picks, err := pickVersionEdits(r.sel(), mentions, current)
+		if intr.seen() {
+			return ui.ErrCancelled
+		}
+		picks, err = pickVersionEdits(r.sel(), mentions, current)
 		if err != nil {
 			return err
 		}
 		if len(mentions) > 0 && len(picks) == 0 {
 			fmt.Fprintln(r.out(), "  no mentions updated")
 		}
-		editedPaths, err = applyVersionEdits(root, picks, current, next)
-		if err != nil {
-			return err
-		}
-		for _, p := range editedPaths {
-			fmt.Fprintf(r.out(), "  updated %s\n", p)
-			if err := repo.Add(filepath.Join(root, p)); err != nil {
-				return fmt.Errorf("git add %s: %w", p, err)
-			}
-		}
 	}
 
-	if isRevision {
-		if err := writeVersion(revisionPath, header, next); err != nil {
-			return err
+	if intr.seen() {
+		return ui.ErrCancelled
+	}
+	backup, err := backUpRelease(repo, root, append(mentionPaths(picks), bumped))
+	if err != nil {
+		return err
+	}
+	undo := func(cause error) error { return backup.restore(intr.or(cause)) }
+
+	editedPaths, err := applyVersionEdits(root, picks, current, next)
+	if err != nil {
+		return undo(err)
+	}
+	for _, p := range editedPaths {
+		fmt.Fprintf(r.out(), "  updated %s\n", p)
+		if err := repo.Add(filepath.Join(root, p)); err != nil {
+			return undo(fmt.Errorf("git add %s: %w", p, err))
 		}
-		if err := repo.Add(revisionPath); err != nil {
-			return fmt.Errorf("git add REVISION: %w", err)
-		}
-	} else {
-		if err := writeVersion(versionPath, header, next); err != nil {
-			return err
-		}
-		if err := repo.Add(versionPath); err != nil {
-			return fmt.Errorf("git add VERSION: %w", err)
-		}
+	}
+	if err := writeVersion(versionFile, header, next); err != nil {
+		return undo(err)
+	}
+	if err := repo.Add(versionFile); err != nil {
+		return undo(fmt.Errorf("git add %s: %w", bumped, err))
 	}
 
 	commitMsg := "release: " + tags[0]
 	if err := repo.Commit(commitMsg); err != nil {
-		return err
+		return undo(err)
+	}
+	if intr.seen() {
+		return undo(ui.ErrCancelled)
 	}
 	// Past the commit a failure leaves work behind, so say what landed and how
 	// to drop it rather than reporting the tag error on its own.
 	made := make([]string, 0, len(tags))
 	for _, t := range tags {
 		if err := repo.TagAnnotated(t, "release "+t); err != nil {
+			if err := intr.or(err); errors.Is(err, ui.ErrCancelled) {
+				return backup.restore(err, append(made, t)...)
+			}
 			fmt.Fprintf(r.err(), "%s the release commit is made%s. To undo:\n  %s\n",
 				paint(ansiBoldYellow, "warning:"), taggedSuffix(made), undoRelease(made))
 			return fmt.Errorf("tagging %s: %w", t, err)
 		}
 		made = append(made, t)
+		if intr.seen() {
+			return backup.restore(ui.ErrCancelled, made...)
+		}
 	}
 
 	fmt.Fprintf(r.out(), "\nTagged %s. To publish:\n", strings.Join(tags, ", "))
@@ -195,11 +217,64 @@ func (r *ReleaseCommand) Execute(args []string) error {
 	return nil
 }
 
+type releaseBackup struct {
+	repo  git.Repo
+	root  string
+	head  string
+	files map[string][]byte // by path from root
+}
+
+func backUpRelease(repo git.Repo, root string, paths []string) (releaseBackup, error) {
+	b := releaseBackup{repo: repo, root: root, files: map[string][]byte{}}
+	var err error
+	if b.head, err = repo.GetCommitHash("HEAD"); err != nil {
+		return b, fmt.Errorf("read HEAD: %w", err)
+	}
+	for _, p := range paths {
+		if b.files[p], err = os.ReadFile(filepath.Join(root, p)); err != nil {
+			return b, err
+		}
+	}
+	return b, nil
+}
+
+// restore deletes the given tags that exist, drops the release commit if there is
+// one, and puts the files back. It returns cause, or an error with both the cause
+// and what couldn't be undone.
+func (b releaseBackup) restore(cause error, tags ...string) error {
+	var errs []error
+	for _, t := range tags {
+		if b.repo.TagExists(t) {
+			_, _, err := b.repo.RunWrite("tag", "-d", t)
+			errs = append(errs, err)
+		}
+	}
+	// Look at HEAD, since a commit can land and still report a failure.
+	head, err := b.repo.GetCommitHash("HEAD")
+	if err == nil && head != b.head {
+		err = b.repo.ResetKeep(b.head)
+	}
+	errs = append(errs, err)
+
+	paths := slices.Sorted(maps.Keys(b.files))
+	_, _, err = b.repo.RunWrite(append([]string{"reset", "-q", "--"}, paths...)...)
+	errs = append(errs, err)
+	for _, p := range paths {
+		errs = append(errs, os.WriteFile(filepath.Join(b.root, p), b.files[p], 0o644))
+	}
+	if err := errors.Join(errs...); err != nil {
+		// The cause isn't wrapped, since a cancel is never printed.
+		return fmt.Errorf("%v, and undoing the release failed: %w\nHEAD was %s, and the files to put back are %s",
+			cause, err, b.head, strings.Join(paths, ", "))
+	}
+	return cause
+}
+
 // undoRelease is the command that drops a release commit and the tags made on
 // it. Printed on the way out either way: after a full release as the undo
 // route, after a half-made one as the cleanup.
 func undoRelease(tags []string) string {
-	cmd := "git reset --hard HEAD~1"
+	cmd := "git reset --keep HEAD~1"
 	if len(tags) > 0 {
 		cmd += " && git tag -d " + strings.Join(tags, " ")
 	}
@@ -321,13 +396,29 @@ func branchPushRemote(r git.Repo, branch string) string {
 // missing: Execute already refuses to run without a VERSION or REVISION at the
 // repo root, so the file is the single source of truth for what gets bumped.
 func readVersion(path string) (header, prefixes []string, current string, err error) {
-	f, err := os.Open(path)
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, nil, "", err
 	}
-	defer f.Close()
+	return parseVersion(string(data), path)
+}
 
-	scanner := bufio.NewScanner(f)
+// committedVersion reads the version file from HEAD, since that is what is left
+// once uncommitted changes are stashed or discarded. A file that isn't committed
+// yet is read from disk, or refused if there are changes to put away.
+func committedVersion(repo git.Repo, path string) (header, prefixes []string, current string, err error) {
+	data, _, err := repo.Run("show", "HEAD:"+filepath.Base(path))
+	if err == nil {
+		return parseVersion(data, path)
+	}
+	if tracked, err := repo.DirtyTracked(); err != nil || len(tracked) > 0 {
+		return nil, nil, "", errors.Join(fmt.Errorf("%s is not committed yet; commit it before the release", filepath.Base(path)), err)
+	}
+	return readVersion(path)
+}
+
+func parseVersion(data, path string) (header, prefixes []string, current string, err error) {
+	scanner := bufio.NewScanner(strings.NewReader(data))
 	for scanner.Scan() {
 		line := scanner.Text()
 		trimmed := strings.TrimSpace(line)

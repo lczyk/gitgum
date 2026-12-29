@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -55,13 +56,12 @@ func lineMentionsVersion(line, version string) bool {
 // contain the word "version" (case-insensitive). The VERSION file itself
 // is skipped -- it's handled by the bumper directly.
 func scanVersionMentions(r git.Repo, root, current string) ([]versionMention, error) {
-	out, _, err := r.Run("ls-files")
+	out, _, err := r.RunRaw("ls-files", "-z")
 	if err != nil {
 		return nil, fmt.Errorf("git ls-files: %w", err)
 	}
 	var mentions []versionMention
-	for rel := range strings.SplitSeq(out, "\n") {
-		rel = strings.TrimSpace(rel)
+	for rel := range strings.SplitSeq(out, "\x00") {
 		if rel == "" || rel == versionFileName {
 			continue
 		}
@@ -122,21 +122,37 @@ func scanFileForVersion(absPath, relPath, current string) ([]versionMention, err
 }
 
 func containsVersionToken(line, version string) bool {
-	i := 0
+	return versionTokenIndex(line, version, 0) != -1
+}
+
+// versionTokenIndex returns the index of the first occurrence of version in line,
+// at or after from, that has no digit or dot next to it, or -1 if there is none.
+func versionTokenIndex(line, version string, from int) int {
 	for {
-		idx := strings.Index(line[i:], version)
+		idx := strings.Index(line[from:], version)
 		if idx == -1 {
-			return false
+			return -1
 		}
-		start := i + idx
+		start := from + idx
 		end := start + len(version)
 		leftOK := start == 0 || !isVersionTokenChar(line[start-1])
 		rightOK := end == len(line) || !isVersionTokenChar(line[end])
 		if leftOK && rightOK {
-			return true
+			return start
 		}
-		i = start + 1
+		from = start + 1
 	}
+}
+
+func replaceVersionToken(line, current, next string) string {
+	var b strings.Builder
+	at := 0
+	for i := versionTokenIndex(line, current, 0); i != -1; i = versionTokenIndex(line, current, at) {
+		b.WriteString(line[at:i])
+		b.WriteString(next)
+		at = i + len(current)
+	}
+	return b.String() + line[at:]
 }
 
 func isVersionTokenChar(b byte) bool {
@@ -206,6 +222,15 @@ func applyVersionEdits(root string, picks []versionMention, current, next string
 	return paths, nil
 }
 
+func mentionPaths(mentions []versionMention) []string {
+	var paths []string
+	for _, m := range mentions {
+		paths = append(paths, m.path)
+	}
+	slices.Sort(paths)
+	return slices.Compact(paths)
+}
+
 // rewriteLines reads absPath, replaces `current` with `next` on every line
 // whose 1-based line number is in lineNums, and writes the file back. The
 // file's trailing-newline state is preserved. Other lines are untouched.
@@ -226,7 +251,7 @@ func rewriteLines(absPath string, lineNums []int, current, next string) error {
 	}
 	for i := range lines {
 		if pick[i+1] {
-			lines[i] = strings.ReplaceAll(lines[i], current, next)
+			lines[i] = replaceVersionToken(lines[i], current, next)
 		}
 	}
 	out := strings.Join(lines, "\n")
