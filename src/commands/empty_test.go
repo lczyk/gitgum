@@ -61,3 +61,29 @@ func TestEmptyCommand_DecliningPushStillCommits(t *testing.T) {
 	after := strings.TrimSpace(temp_repo.RunGit(t, local, "rev-parse", "HEAD"))
 	assert.That(t, after != before, "the commit should still have been made")
 }
+
+// REGRESSION: git can finish the commit despite ctrl-c, and gg then pushed it.
+func TestEmptyCommand_InterruptedCommitIsUndone(t *testing.T) {
+	for _, exit := range []string{"0", "130"} {
+		t.Run("git exits "+exit, func(t *testing.T) {
+			dir, remote := temp_repo.NewRepoWithRemote(t)
+			head := gitLine(t, dir, "rev-parse", "HEAD")
+			shimGitSubcommand(t, "commit", `"$git" "$@"; kill -INT $PPID; sleep 0.2; exit `+exit)
+			cmd := &EmptyCommand{cmdIO: cmdIO{Out: &strings.Builder{}, Err: &strings.Builder{},
+				UI: &stubSelector{confirmAnswers: []bool{true}}, Repo: git.Repo{Dir: dir}}}
+			assert.ErrorIs(t, cmd.Execute(nil), ui.ErrCancelled)
+			assert.Equal(t, gitLine(t, dir, "rev-parse", "HEAD"), head)
+			assert.Equal(t, gitLine(t, remote, "rev-parse", "main"), head)
+		})
+	}
+}
+
+func TestEmptyCommand_LeavesOtherCommitsAlone(t *testing.T) {
+	dir, _ := temp_repo.NewRepoWithRemote(t)
+	temp_repo.WriteFile(t, dir, "new.txt", "new\n")
+	shimGitSubcommand(t, "commit", `"$git" -C `+dir+` add new.txt; "$git" -C `+dir+` commit -q -m "feat: other"; kill -INT $PPID; sleep 0.2; exit 130`)
+	cmd := &EmptyCommand{cmdIO: cmdIO{Out: &strings.Builder{}, Err: &strings.Builder{},
+		UI: &stubSelector{confirmAnswers: []bool{false}}, Repo: git.Repo{Dir: dir}}}
+	assert.Error(t, cmd.Execute(nil), "moved meanwhile")
+	assert.Equal(t, gitLine(t, dir, "log", "-1", "--format=%s"), "feat: other")
+}

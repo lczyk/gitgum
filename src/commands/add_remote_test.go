@@ -237,3 +237,12 @@ func TestAddRemoteRefFromExistingRemotes_PickerCancelled(t *testing.T) {
 	_, err := cmd.refFromExistingRemotes("lczyk")
 	assert.ErrorIs(t, err, ui.ErrCancelled, "cancelling the picker cancels the command")
 }
+
+func TestAddRemoteCommand_InterruptThatGitDidNotNotice(t *testing.T) {
+	dir := temp_repo.NewRepo(t)
+	shimGitSubcommand(t, "fetch", "kill -INT $PPID; sleep 0.2; exit 0")
+	cmd := &AddRemoteCommand{cmdIO: cmdIO{Out: &strings.Builder{}, Err: &strings.Builder{}, Repo: git.Repo{Dir: dir}}}
+	cmd.Args.Remote = "https://github.com/canonical/widget"
+	assert.ErrorIs(t, cmd.Execute(nil), ui.ErrCancelled)
+	assert.Equal(t, gitLine(t, dir, "remote"), "")
+}

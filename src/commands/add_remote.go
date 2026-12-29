@@ -93,8 +93,7 @@ func (c *AddRemoteCommand) Execute(args []string) error {
 
 	// Transactional fetch: roll the remote back if the fetch fails, so an
 	// unreachable/misspelled repo doesn't leave a dangling remote.
-	if err := c.repo().Fetch(name, ""); err != nil {
-		err = intr.or(err)
+	if err := intr.after(c.repo().Fetch(name, "")); err != nil {
 		if rmErr := c.repo().RemoveRemote(name); rmErr != nil {
 			return undoFailed(fmt.Errorf("fetch from new remote %q failed: %w", name, err),
 				"removing it again failed too (%v): remove it by hand with git remote remove %s", rmErr, name)

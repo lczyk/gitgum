@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -135,7 +136,7 @@ func (c *CloneCommand) Execute(args []string) error {
 			paint(ansiBoldGreen, plan.dir), paint(ansiBoldCyan, plan.remote))
 	}
 
-	return intr.or(c.applyRoute(plan, rp))
+	return intr.or(c.applyRoute(intr, plan, rp))
 }
 
 // applyRoute finishes what the url asked for once the repo is on disk. A
@@ -143,7 +144,7 @@ func (c *CloneCommand) Execute(args []string) error {
 // the repo exactly as a plain clone would have: the pre-flight has already
 // ruled out the likely causes, so anything reaching this point is unexpected
 // and shouldn't leave a half-made PR branch behind.
-func (c *CloneCommand) applyRoute(plan clonePlan, rp routePlan) error {
+func (c *CloneCommand) applyRoute(intr *interrupts, plan clonePlan, rp routePlan) error {
 	cloned := git.Repo{Dir: plan.dir}
 	switch {
 	case rp.pr.Number != 0:
@@ -155,7 +156,7 @@ func (c *CloneCommand) applyRoute(plan clonePlan, rp routePlan) error {
 				plan.dir, rp.pr.Number, err)
 		}
 	case rp.commit != "":
-		return c.checkoutCommit(cloned, plan, rp.commit)
+		return c.checkoutCommit(intr, cloned, plan, rp.commit)
 	}
 	return nil
 }
@@ -171,9 +172,13 @@ func (c *CloneCommand) applyRoute(plan clonePlan, rp routePlan) error {
 // A server that refuses unadvertised-object requests leaves the repo exactly as
 // a plain clone would: default branch, nothing detached, and a warning saying
 // so rather than a failure, since the clone itself succeeded.
-func (c *CloneCommand) checkoutCommit(cloned git.Repo, plan clonePlan, sha string) error {
+func (c *CloneCommand) checkoutCommit(intr *interrupts, cloned git.Repo, plan clonePlan, sha string) error {
 	if !cloned.HasObject(sha) {
-		if err := cloned.FetchObject(plan.remote, sha); err != nil || !cloned.HasObject(sha) {
+		err := intr.after(cloned.FetchObject(plan.remote, sha))
+		if errors.Is(err, ui.ErrCancelled) {
+			return err
+		}
+		if err != nil || !cloned.HasObject(sha) {
 			fmt.Fprintf(c.err(), "%s %s is outside this shallow clone and %s would not serve it on its own.\n"+
 				"      the clone is fine and sits on the default branch; re-run without --depth to reach that commit.\n",
 				paint(ansiBoldYellow, "warning:"), paint(ansiBoldCyan, sha), plan.remote)
@@ -181,7 +186,9 @@ func (c *CloneCommand) checkoutCommit(cloned git.Repo, plan clonePlan, sha strin
 		}
 	}
 
-	if err := cloned.Checkout(sha); err != nil {
+	landed, _ := cloned.GetCurrentBranch()
+	if err := intr.after(cloned.Checkout(sha)); err != nil {
+		undoPRCheckout(cloned, landed, "")
 		return fmt.Errorf("cloned into %s, but checking out commit %s failed: %w", plan.dir, sha, err)
 	}
 	fmt.Fprintf(c.out(), "Detached at %s. To keep work from here, cut a branch with %s.\n",

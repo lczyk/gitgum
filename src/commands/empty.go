@@ -1,9 +1,12 @@
 package commands
 
 import (
+	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/lczyk/gitgum/internal/git"
+	"github.com/lczyk/gitgum/internal/ui"
 )
 
 type EmptyCommand struct {
@@ -64,8 +67,19 @@ func (e *EmptyCommand) Execute(args []string) error {
 	}
 	defer cleanup()
 
-	if err := r.CommitEmpty("chore: empty commit"); err != nil {
-		return intr.or(fmt.Errorf("creating empty commit: %w", err))
+	before, err := r.GetCommitHash("HEAD")
+	if err != nil {
+		return intr.or(fmt.Errorf("getting current commit: %w", err))
+	}
+	err = intr.after(r.CommitEmpty("chore: empty commit"))
+	if errors.Is(err, ui.ErrCancelled) {
+		if undoErr := undoEmpty(r, before); undoErr != nil {
+			return undoFailed(err, "undoing the empty commit failed too (%v): '%s' was at %s", undoErr, localRef(currentBranch), before)
+		}
+		return err
+	}
+	if err != nil {
+		return fmt.Errorf("creating empty commit: %w", err)
 	}
 	fmt.Fprintf(e.out(), "Created empty commit on '%s'.\n", localRef(currentBranch))
 
@@ -80,4 +94,21 @@ func (e *EmptyCommand) Execute(args []string) error {
 	}
 	fmt.Fprintln(e.out(), "Pushed to remote.")
 	return nil
+}
+
+// undoEmpty takes back an empty commit on top of before, if it was made. It fails if
+// the branch moved in another way.
+func undoEmpty(r git.Repo, before string) error {
+	now, err := r.GetCommitHash("HEAD")
+	if err != nil || now == before {
+		return err
+	}
+	read, _, err := r.Run("rev-parse", "HEAD^", "HEAD^{tree}", before+"^{tree}")
+	if err != nil {
+		return err
+	}
+	if ids := strings.Fields(read); ids[0] != before || ids[1] != ids[2] {
+		return errors.New("the branch moved meanwhile")
+	}
+	return r.ResetKeep(before)
 }

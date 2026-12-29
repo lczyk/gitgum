@@ -13,6 +13,7 @@ import (
 	"github.com/lczyk/assert/require"
 	"github.com/lczyk/gitgum/internal/git"
 	"github.com/lczyk/gitgum/internal/testutil/temp_repo"
+	"github.com/lczyk/gitgum/internal/ui"
 )
 
 // mustParse parses raw or fails the test; keeps the table cases terse.
@@ -293,7 +294,9 @@ func TestCloneCommitURLIntoShallowClone(t *testing.T) {
 	require.That(t, cloned.IsShallow(), "clone should be shallow")
 	require.That(t, !cloned.HasObject(old), "old commit should start outside the boundary")
 
-	require.NoError(t, c.checkoutCommit(cloned, plan, old), "checkoutCommit")
+	intr := catchInterrupts()
+	defer intr.stop()
+	require.NoError(t, c.checkoutCommit(intr, cloned, plan, old), "checkoutCommit")
 
 	assert.That(t, cloned.HasObject(old), "the commit should have been fetched on its own")
 	head := strings.TrimSpace(temp_repo.RunGit(t, dest, "rev-parse", "HEAD"))
@@ -330,7 +333,9 @@ func TestCloneCommitURLAcceptsDeepen(t *testing.T) {
 	before := countBranch()
 	require.Equal(t, before, 1) // --depth 1
 
-	require.NoError(t, c.checkoutCommit(cloned, plan, old), "checkoutCommit")
+	intr := catchInterrupts()
+	defer intr.stop()
+	require.NoError(t, c.checkoutCommit(intr, cloned, plan, old), "checkoutCommit")
 
 	require.Equal(t, len(stub.confirmCalls), 1)
 	assert.ContainsString(t, stub.confirmCalls[0].Prompt, "Deepen")
@@ -359,7 +364,9 @@ func TestCloneCommitURLServerRefuses(t *testing.T) {
 	cloned := git.Repo{Dir: dest}
 	before := strings.TrimSpace(temp_repo.RunGit(t, dest, "rev-parse", "--abbrev-ref", "HEAD"))
 
-	require.NoError(t, c.checkoutCommit(cloned, plan, old), "a refused object is not a clone failure")
+	intr := catchInterrupts()
+	defer intr.stop()
+	require.NoError(t, c.checkoutCommit(intr, cloned, plan, old), "a refused object is not a clone failure")
 
 	assert.ContainsString(t, errBuf.String(), "outside this shallow clone")
 	after := strings.TrimSpace(temp_repo.RunGit(t, dest, "rev-parse", "--abbrev-ref", "HEAD"))
@@ -529,4 +536,31 @@ func TestForgeNames(t *testing.T) {
 	assert.Equal(t, forgeNames(git.KnownForges(), "/", "/"), "github/gitlab/codeberg/launchpad")
 	assert.Equal(t, forgeNames(git.ProbeForges(), ", ", " or "), "github, gitlab or codeberg")
 	assert.Equal(t, forgeNames([]git.Forge{git.ForgeGitHub}, ", ", " or "), "github")
+}
+
+// REGRESSION: ctrl-c during the fetch was blamed on the server, and gg exited 0.
+func TestCloneCommitURLInterrupted(t *testing.T) {
+	const interrupt = `kill -INT $PPID; sleep 0.2; exit `
+	for name, tt := range map[string]struct{ sub, action string }{
+		"fetch stops":       {"fetch", interrupt + "130"},
+		"fetch finishes":    {"fetch", `"$git" "$@"; ` + interrupt + "0"},
+		"checkout finishes": {"checkout", `case "$*" in *" main") ;; *) "$git" "$@"; ` + interrupt + "0 ;; esac"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			origin := temp_repo.NewRepo(t)
+			temp_repo.RunGit(t, origin, "config", "uploadpack.allowAnySHA1InWant", "true")
+			temp_repo.CreateCommit(t, origin, "a", "x", "chore: a")
+			old := gitLine(t, origin, "rev-parse", "HEAD~1")
+			dest := filepath.Join(t.TempDir(), "shallow")
+			var errBuf strings.Builder
+			c := &CloneCommand{Depth: 1, cmdIO: cmdIO{Out: &strings.Builder{}, Err: &errBuf, UI: &stubSelector{}}}
+			require.NoError(t, c.repo().RunWriteStream("clone", "--depth", "1", "file://"+origin, dest), "clone")
+			shimGitSubcommand(t, tt.sub, tt.action)
+			intr := catchInterrupts()
+			defer intr.stop()
+			assert.ErrorIs(t, c.checkoutCommit(intr, git.Repo{Dir: dest}, clonePlan{dir: dest, remote: "origin"}, old), ui.ErrCancelled)
+			assert.Equal(t, errBuf.String(), "")
+			assert.Equal(t, currentBranchIn(t, dest), "main")
+		})
+	}
 }
