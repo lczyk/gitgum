@@ -2,6 +2,7 @@ package matching_test
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/lczyk/assert"
@@ -61,6 +62,17 @@ func TestFindAll_negate(t *testing.T) {
 	eq([]int{0}, matching.FindAll("album !sound", haystack, true))
 	// bare '!' is ignored -> matches all.
 	eq([]int{0, 1, 2}, matching.FindAll("!", haystack, true))
+}
+
+// REGRESSION: a character can take more bytes in lower case than in upper, and
+// the item was ruled out for being shorter than the query.
+func TestFindAll_LowerCaseIsLonger(t *testing.T) {
+	t.Parallel()
+	for _, item := range []string{"\u023a", "ab\u023a", "AB\u023a"} {
+		query := strings.ToLower(item)
+		assert.EqualArrays(t, matching.FindAll(query, []string{item, "x"}, false), []int{0})
+		assert.EqualArrays(t, matching.FindAll("!"+query, []string{item, "x"}, true), []int{1})
+	}
 }
 
 func TestFindAll_unicode(t *testing.T) {

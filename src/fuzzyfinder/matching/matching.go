@@ -94,15 +94,18 @@ func matchesFold(s string, needles []needle) bool {
 // of s (mixed case), case-insensitively. ASCII-only strings use a byte-level
 // fast path (zero allocs). If either string contains non-ASCII bytes, falls
 // back to strings.ToLower + strings.Contains -- rare in typical branch /
-// file-name workloads, so the alloc hit is negligible.
+// file-name workloads, so the alloc hit is negligible. s can take more bytes in
+// lower case, so len(s) < len(lowerSubstr) only rules out a match in ASCII.
 func containsFold(s, lowerSubstr string) bool {
 	if len(lowerSubstr) == 0 {
 		return true
 	}
-	if len(lowerSubstr) > len(s) {
-		return false
-	}
 	n := len(lowerSubstr)
+	for j := range n {
+		if lowerSubstr[j] >= utf8.RuneSelf {
+			return strings.Contains(strings.ToLower(s), lowerSubstr)
+		}
+	}
 	end := len(s) - n
 	for start := 0; start <= end; start++ {
 		matched := true
@@ -112,8 +115,8 @@ func containsFold(s, lowerSubstr string) bool {
 			if a == b {
 				continue
 			}
-			if a >= utf8.RuneSelf || b >= utf8.RuneSelf {
-				goto fallback
+			if a >= utf8.RuneSelf {
+				return strings.Contains(strings.ToLower(s), lowerSubstr)
 			}
 			if a >= 'A' && a <= 'Z' && a+('a'-'A') == b {
 				continue
@@ -126,7 +129,4 @@ func containsFold(s, lowerSubstr string) bool {
 		}
 	}
 	return false
-
-fallback:
-	return strings.Contains(strings.ToLower(s), lowerSubstr)
 }

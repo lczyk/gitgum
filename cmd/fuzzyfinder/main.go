@@ -36,24 +36,6 @@ const (
 const streamDelay = 3 * time.Millisecond
 
 func main() {
-	hasCompletion := false
-	for _, arg := range os.Args[1:] {
-		if arg == "--version" || arg == "-v" {
-			fmt.Println(ver.FormatVersion(vinfo.Version, vinfo.CommitSHA, vinfo.BuildDate, vinfo.BuildInfo))
-			os.Exit(exitOK)
-		}
-		if arg == "--help" || arg == "-h" {
-			printUsage(os.Stdout)
-			os.Exit(exitOK)
-		}
-		if arg == "--completion" || arg == "-completion" || strings.HasPrefix(arg, "--completion=") || strings.HasPrefix(arg, "-completion=") {
-			hasCompletion = true
-		}
-	}
-	if !hasCompletion && isTTY(os.Stdin) {
-		fmt.Fprintln(os.Stderr, "fuzzyfinder: stdin is a terminal; pipe input via stdin (e.g. `find . | fuzzyfinder`)")
-		os.Exit(exitUsage)
-	}
 	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 }
 
@@ -71,15 +53,23 @@ type config struct {
 	fast       bool
 	printQuery bool
 	completion string
+	version    bool
 }
 
 func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	cfg, err := parseFlags(args, stderr)
 	if err != nil {
 		if errors.Is(err, flag.ErrHelp) {
+			printUsage(stdout)
 			return exitOK
 		}
+		printUsage(stderr)
 		return exitUsage
+	}
+
+	if cfg.version {
+		fmt.Fprintln(stdout, ver.FormatVersion(vinfo.Version, vinfo.CommitSHA, vinfo.BuildDate, vinfo.BuildInfo))
+		return exitOK
 	}
 
 	if cfg.completion != "" {
@@ -90,6 +80,11 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 		fmt.Fprint(stdout, out)
 		return exitOK
+	}
+
+	if f, ok := stdin.(*os.File); ok && isTTY(f) {
+		fmt.Fprintln(stderr, "fuzzyfinder: stdin is a terminal; pipe input via stdin (e.g. `find . | fuzzyfinder`)")
+		return exitUsage
 	}
 
 	// Read synchronously until we have at least one item (or EOF). This avoids
@@ -225,7 +220,7 @@ func streamItems(ctx context.Context, r io.Reader, src *ff.Feed, delay time.Dura
 func parseFlags(args []string, stderr io.Writer) (config, error) {
 	fs := flag.NewFlagSet("fuzzyfinder", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	fs.Usage = func() { printUsage(stderr) }
+	fs.Usage = func() {} // run prints the usage, to stdout for -h and to stderr on an error
 
 	var cfg config
 	noNegate := defineFlags(fs, &cfg)
@@ -255,6 +250,8 @@ func defineFlags(fs *flag.FlagSet, cfg *config) *bool {
 	fs.BoolVar(&cfg.opt.Ansi, "ansi", false, "render ANSI SGR colour escapes from input items in the picker (default: strip)")
 	fs.BoolVar(&cfg.opt.Mouse, "mouse", false, "move and pick with the mouse")
 	fs.StringVar(&cfg.completion, "completion", "", "print shell completion script for the given shell (bash, fish, zsh, or nu) and exit")
+	fs.BoolVar(&cfg.version, "v", false, "print version and exit (shorthand)")
+	fs.BoolVar(&cfg.version, "version", false, "print version and exit")
 	return fs.Bool("no-negate", false, "disable fzf-style '!foo' negative needles (treat '!' as a literal char)")
 }
 

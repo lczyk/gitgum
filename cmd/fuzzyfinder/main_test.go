@@ -5,6 +5,8 @@ import (
 	"bytes"
 	"context"
 	"flag"
+	"os"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -92,7 +94,39 @@ func TestRun_HelpFlag(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	code := run([]string{"-h"}, strings.NewReader(""), &stdout, &stderr)
 	assert.Equal(t, code, exitOK)
-	assert.ContainsString(t, stderr.String(), "Usage")
+	assert.ContainsString(t, stdout.String(), "Usage")
+	assert.Equal(t, stderr.String(), "")
+}
+
+// TestMain runs ff itself when a test starts this binary with asFF set.
+func TestMain(m *testing.M) {
+	if os.Getenv(asFF) != "" {
+		main()
+	}
+	os.Exit(m.Run())
+}
+
+const asFF = "GITGUM_TEST_AS_FF"
+
+// REGRESSION: the value of a flag was taken for -h or -v.
+func TestMain_ValueLooksLikeAFlag(t *testing.T) {
+	for _, v := range []string{"-h", "--help", "-v", "--version", "--completion"} {
+		cmd := exec.Command(os.Args[0], "-1", "-q", v)
+		cmd.Env = append(os.Environ(), asFF+"=1")
+		cmd.Stdin = strings.NewReader("other\nx" + v + "\n")
+		out, err := cmd.Output()
+		require.NoError(t, err, "-q %s", v)
+		assert.Equal(t, string(out), "x"+v+"\n")
+	}
+}
+
+func TestRun_Version(t *testing.T) {
+	for _, arg := range []string{"-v", "--version"} {
+		var stdout, stderr bytes.Buffer
+		assert.Equal(t, run([]string{"--fast", arg}, strings.NewReader("a\n"), &stdout, &stderr), exitOK)
+		assert.ContainsString(t, stdout.String(), "@")
+		assert.Equal(t, stderr.String(), "")
+	}
 }
 
 func TestRun_BadFlag(t *testing.T) {
