@@ -17,10 +17,11 @@ func (r Repo) Checkout(branch string) error {
 	return nil
 }
 
-// CheckoutNewBranch creates a new branch off startPoint and switches to it
-// (`git checkout -b <branch> <startPoint>`).
+// CheckoutNewBranch creates a new branch off startPoint and switches to it. If
+// startPoint is a remote branch, the new branch tracks it, whatever the user's
+// branch.autoSetupMerge says.
 func (r Repo) CheckoutNewBranch(branch, startPoint string) error {
-	args := []string{"checkout", "-b", branch}
+	args := []string{"-c", "branch.autoSetupMerge=true", "checkout", "-b", branch}
 	if startPoint != "" {
 		args = append(args, startPoint)
 	}

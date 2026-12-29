@@ -287,6 +287,22 @@ func TestUpstreamShort(t *testing.T) {
 	assert.Equal(t, upstreamShort(".", "refs/heads/main"), "local/main")
 }
 
+// REGRESSION: with branch.autoSetupMerge off, gg said the branch tracked the remote one,
+// but it had no upstream.
+func TestSwitchRemote_NewBranchTracksWhateverTheConfig(t *testing.T) {
+	t.Parallel()
+	dir, _ := temp_repo.NewRepoWithRemote(t)
+	temp_repo.RunGit(t, dir, "push", "-q", "origin", "main:feat")
+	temp_repo.RunGit(t, dir, "fetch", "-q")
+	temp_repo.RunGit(t, dir, "config", "branch.autoSetupMerge", "false")
+	s := &SwitchCommand{cmdIO: cmdIO{Out: &strings.Builder{}, Err: &strings.Builder{},
+		UI: &stubSelector{confirmAnswers: []bool{true}}, Repo: git.Repo{Dir: dir}}}
+	act, err := s.planRemoteSelection("origin", "feat")
+	require.NoError(t, err)
+	require.NoError(t, act())
+	assert.Equal(t, gitLine(t, dir, "config", "--get-regexp", "^branch.feat.merge"), "branch.feat.merge refs/heads/feat")
+}
+
 // REGRESSION: the undo compared the new branch with the remote one, which the pull had
 // just moved, and so left the new branch behind.
 func TestSwitchRemote_NewBranchGoesWithTheCancelledPull(t *testing.T) {
