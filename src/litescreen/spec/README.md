@@ -60,6 +60,8 @@ reader and signal activity can interleave with their lock sections.
   handler terminates the modelled process. SignalThenFini proves cleanup
   after a caught signal whose external handler keeps the process alive;
   ordinary Fini must not satisfy that coverage assertion.
+- mouse and cursor-shape modes are not modelled. they are set and undone in
+  the same places as paste mode, which is.
 - go select may send when both the send and stop cases are ready. the
   reader model explores both outcomes, fills its one-byte channel on a
   send, and demands immediate exit only when that channel is full. stop

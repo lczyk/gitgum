@@ -110,6 +110,7 @@ type Screen interface {
 	// both provide this; tcell.SimulationScreen inherits it via embedding
 	// in TerminalMock.
 	Sync()
+	// ChannelEvents sends events to ch until Fini. The picker passes a nil quit.
 	ChannelEvents(ch chan<- tcell.Event, quit <-chan struct{})
 }
 

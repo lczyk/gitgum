@@ -86,7 +86,7 @@ The remote is named after the user/org (`gg add-remote canonical/bonsai-rock` ad
 
 ### `gitgum switch` (`gg sw`)
 
-Pick a branch to switch to. Local and remote branches stream into the picker live, deduplicated.
+Pick a branch to switch to. Local and remote branches stream into the picker live, deduplicated. Ctrl-Y copies the name of the branch under the cursor (see [the clipboard](#mouse-and-clipboard)).
 
 Every selection lands the same way: check out the branch, then bring it up to date via the [`pull`](#gitgum-pull) flow (fetch + integrate, ff-only by default, PR-aware):
 
@@ -136,7 +136,7 @@ A stopped operation is printed there too, including when the working tree is cle
     next  pick 0cfb447 chore: three
 ```
 
-Pass `--flat` for a porcelain list instead of the change tree. Pass `--watch` / `-w` to redraw the selected sections every 2s in an alt-screen with `j/k g/G PgUp/PgDn` scroll and `q` to exit; no remote ops run in watch mode. The interval can be attached, in seconds or as a duration (`-w5`, `-w=500ms`, `--watch=1m`), and is never shorter than 1s.
+Pass `--flat` for a porcelain list instead of the change tree. Pass `--watch` / `-w` to redraw the selected sections every 2s in an alt-screen with `j/k g/G PgUp/PgDn` or mouse wheel scroll and `q` to exit; no remote ops run in watch mode. The interval can be attached, in seconds or as a duration (`-w5`, `-w=500ms`, `--watch=1m`), and is never shorter than 1s.
 
 ### `gitgum tree` (`gg t`)
 
@@ -228,9 +228,15 @@ find . -type f | ff
 git branch --format='%(refname:short)' | ff -p 'branch> ' | xargs git checkout
 ```
 
-Flags: `-m`/`--multi`, `-q`/`--query`, `-p`/`--prompt`, `--header`, `-1`/`--select-1`, `--reverse`, `--fast`, `--print-query`, `--ansi`, `--no-negate`, `--height=N`, `--completion`, `-v`/`--version`. Exit codes match `fzf` where reasonable: 0 success, 1 no match, 130 cancelled, 2 IO/flag error.
+Flags: `-m`/`--multi`, `-q`/`--query`, `-p`/`--prompt`, `--header`, `-1`/`--select-1`, `--reverse`, `--fast`, `--print-query`, `--ansi`, `--no-negate`, `--height=N`, `--mouse`, `--completion`, `-v`/`--version`. Exit codes match `fzf` where reasonable: 0 success, 1 no match, 130 cancelled, 2 IO/flag error.
 
 `--height=N` renders the picker inline at the bottom N rows of the terminal (preserves prior output above) instead of taking over the full screen. `0` (default) is fullscreen; positive N is exact rows; negative N is `terminal_rows + N`.
+
+### Mouse and clipboard
+
+`--mouse` turns the mouse on: the wheel moves the cursor, a click moves the cursor to an item, and a click on the item under the cursor picks it. With `--multi`, a right click toggles an item. Selecting text in the terminal then needs shift held.
+
+Ctrl-Y copies the item under the cursor. It asks the terminal to do so (OSC 52), so it works over ssh, but the terminal has to allow it. Inside tmux that takes `set -s set-clipboard on`.
 
 ## Layout
 
