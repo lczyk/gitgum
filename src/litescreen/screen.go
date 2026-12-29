@@ -304,12 +304,14 @@ func inputFor(r io.Reader) inputSource {
 	return &readerInput{r: r}
 }
 
-// Screen is a tcell-free terminal renderer. Show diffs a back buffer against
-// the last-drawn front buffer and emits only the changed cells as ANSI
-// sequences. Input is parsed off /dev/tty in a goroutine, with a short
-// timeout to disambiguate bare ESC from the start of an escape sequence.
+// Screen is an ANSI terminal renderer that uses tcell's types without tcell's
+// screen. Show diffs a back buffer against the last-drawn front buffer and
+// emits only the changed cells as ANSI sequences. Input is parsed off /dev/tty
+// in a goroutine, with a short timeout to disambiguate bare ESC from the start
+// of an escape sequence.
 //
-// Two modes are selected by the height passed to New and pinned at Init:
+// Two modes are selected by the height passed to New, resolved at Init and
+// again at Resume (a resize never flips it):
 //   - fullscreen (height == 0 or resolved rows >= termH): alt-screen via
 //     \e[?1049h, restored on Fini
 //   - inline (height nonzero, resolved rows < termH): occupies N rows on the
@@ -324,8 +326,8 @@ type Screen struct {
 	height  int // raw height arg to New; see resolveHeight
 	yOrigin int // first row of region (0-indexed); 0 in fullscreen
 
-	// fullscreen records the render mode resolved at Init and pins it for the
-	// whole run: resize never flips it, and Fini keys its cleanup off it.
+	// fullscreen records the render mode resolved at Init (and again at
+	// Resume): resize never flips it, and Fini keys its cleanup off it.
 	// yOrigin alone can't encode the mode -- an inline region anchored at the
 	// terminal's top row also has yOrigin == 0.
 	fullscreen bool
@@ -602,8 +604,8 @@ func (f *framebuf) flushTo(buf *bytes.Buffer, yOrigin, cx, cy int, cursorVisible
 	var prevStyle tcell.Style
 	var styleSet bool
 	// stack scratch for strconv.AppendInt: reused across every CUP emit
-	// to avoid per-call allocs once coordinates exceed Go's small-int
-	// interface cache (~255)
+	// to avoid the per-call allocs fmt.Fprintf makes once coordinates exceed
+	// Go's small-int interface cache (~255)
 	var scratch [20]byte
 
 	for y := 0; y < f.height; y++ {

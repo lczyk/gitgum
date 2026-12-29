@@ -260,7 +260,7 @@ func (d *DiffCommand) runWatch() error {
 	// 1..N: set primary, clear all pins.
 	// tab: advance primary to next, clear all pins.
 	// shift+tab: pin current primary, advance primary to next.
-	// shift+1..N: toggle pin on that specific mode.
+	// !/@/#/$: toggle pin on mode 1/2/3/4.
 	primaryMode := d.Args.Level
 	if primaryMode == "" {
 		for _, level := range diffModes {

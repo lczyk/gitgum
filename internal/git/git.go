@@ -603,7 +603,3 @@ func (r Repo) GetDefaultBranch() (string, error) {
 	}
 	return "", fmt.Errorf("could not determine default branch")
 }
-
-// Free-function shims that operate on the current working directory. These
-// preserve the existing CLI command call sites -- production binaries inherit
-// the user's CWD and these forward to Repo{}.

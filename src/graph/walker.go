@@ -4,8 +4,8 @@ package graph
 //
 // Model: walk nodes newest-first maintaining `lanes` -- one column per live
 // edge, each carrying the id of the parent node it heads toward. Each column
-// hosts at most one edge at a time, so occupancy is exact by construction and
-// lanes never collide or disconnect.
+// hosts at most one edge at a time, so occupancy is exact by construction: two
+// lanes are never packed onto one column and no edge gets disconnected.
 //
 // Per node we emit: optional fan-in connector rows (children converging),
 // the node row, optional fan-out connector rows (extra parents diverging).

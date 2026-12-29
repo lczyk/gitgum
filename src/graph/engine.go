@@ -204,8 +204,8 @@ func (st *layoutState) sort() {
 		}
 
 		// primary parent: walk if ready. A shared-chain descent above may have
-		// placed it already, which walk shrugs off; otherwise the last
-		// remaining child walks it once pending hits 0.
+		// placed it already, which walk shrugs off. If other children are still
+		// pending, the last of them walks it once pending hits 0.
 		if fp != nil && fp.pending == 0 {
 			walk(fp)
 		}
