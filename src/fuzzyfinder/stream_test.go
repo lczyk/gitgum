@@ -22,6 +22,7 @@ type frameScreen struct {
 	frame  string
 	events chan tcell.Event
 	mouse  []tcell.MouseFlags
+	paste  bool
 }
 
 func newFrameScreen(t *testing.T) *frameScreen {

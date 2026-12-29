@@ -82,6 +82,11 @@ type state struct {
 	clickID    ID
 
 	input []rune
+	// queryLeft is how many columns of input are scrolled off on the left.
+	queryLeft int
+	// pasting is set between the start and the end of a paste. pasteGap is set
+	// from a pasted line end or tab to the next pasted text or the paste's end.
+	pasting, pasteGap bool
 
 	// selection holds the multi-select state (value = 1-based selection order).
 	selection    map[ID]int
@@ -204,6 +209,9 @@ func (f *finder) initFinder(entries []entry, opt Opt) error {
 		eventsChan := make(chan tcell.Event)
 		go f.term.ChannelEvents(eventsChan, nil)
 		f.termEventsChan = eventsChan
+	}
+	if p, ok := f.term.(pasteScreen); ok {
+		p.EnablePaste()
 	}
 	if m, ok := f.term.(mouseScreen); ok && opt.Mouse {
 		m.EnableMouse(tcell.MouseButtonEvents)
@@ -354,6 +362,9 @@ func (f *finder) updateLocked(e entry) {
 	}
 	text, styled := f.parseItem(e.text)
 	s.flags[p] = e.flags
+	if e.flags&Unselectable != 0 {
+		delete(s.selection, e.id)
+	}
 	s.items[p] = text
 	s.itemsLower[p] = strings.ToLower(text)
 	if s.itemsStyled != nil {
@@ -515,9 +526,10 @@ func (f *finder) _draw() {
 
 	// Number-line: counts + page indicator, drawn at the left of the prompt
 	// row; the prompt and query render to its right separated by a small gap.
-	// Numerators are left-padded with grey '0's (and the page section is
-	// always shown) so the rendered width stays constant as the user types --
-	// the prompt column doesn't jump around.
+	// Numerators are left-padded with grey '0's (and the page section is shown
+	// even for one page) so the rendered width stays constant as the user types
+	// -- the prompt column doesn't jump around. Without room for all of it, none
+	// of it is drawn.
 	totalItems := len(f.state.items)
 	matchedCount := len(f.state.matched)
 	tw := len(fmt.Sprintf("%d", totalItems))
@@ -548,48 +560,42 @@ func (f *finder) _draw() {
 		}
 		emit(s, yellow)
 	}
-	emitPadded(matchedCount, tw)
-	emit("/", yellow)
-	emit(fmt.Sprintf("%d", totalItems), yellow)
-	emit("  page ", yellow)
-	emitPadded(page, pw)
-	emit("/", yellow)
-	emitPadded(totalPages, pw)
-
+	const pageLabel = "  page "
 	// The spinner sits in the gap, so the prompt doesn't move when it stops.
 	const numberPromptGap = 2
+	// Control characters draw blank but measure as no columns, so turn them into
+	// spaces before measuring.
+	prompt := strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, f.opt.Prompt)
+	room := width - numberPromptGap - minQueryCols - grapheme.Width(prompt)
+	if room >= 2*tw+2*pw+len("/")*2+len(pageLabel) {
+		emitPadded(matchedCount, tw)
+		emit("/", yellow)
+		emit(fmt.Sprintf("%d", totalItems), yellow)
+		emit(pageLabel, yellow)
+		emitPadded(page, pw)
+		emit("/", yellow)
+		emitPadded(totalPages, pw)
+	} else if room < 0 {
+		prompt = grapheme.Truncate(prompt, max(room+grapheme.Width(prompt), 0), "..")
+	}
 	if f.state.loading {
 		f.term.SetContent(col, promptRow, spinner[f.state.spin%len(spinner)], nil, grey)
 	}
-	promptCol := col + numberPromptGap
-	for cluster, cw := range grapheme.All(f.opt.Prompt) {
-		if r, _ := grapheme.Split(cluster); cw == 0 && !unicode.IsControl(r) {
+	promptCol := min(col+numberPromptGap, max(width-1, 0)) // leaves a column for the cursor
+	for cluster, cw := range grapheme.All(prompt) {
+		if cw == 0 {
 			continue
 		}
 		style := tcell.StyleDefault.Foreground(tcell.ColorBlue).Background(tcell.ColorDefault)
 		f.setCluster(promptCol, promptRow, cluster, style)
-		promptCol += max(cw, 1)
+		promptCol += cw
 	}
-	w = 0
-	negMask := negRuneMask(f.state.input, f.negate())
-	i := 0 // rune index of the cluster
-	for cluster, cw := range grapheme.All(string(f.state.input)) {
-		style := tcell.StyleDefault.Foreground(tcell.ColorDefault).Background(tcell.ColorDefault).Bold(true)
-		if negMask != nil && negMask[i] {
-			// Visual feedback that this term is negated. Red when colour is
-			// allowed; strike-through when NO_COLOR, so the cue survives in
-			// a monochrome terminal.
-			if noColor() {
-				style = style.StrikeThrough(true)
-			} else {
-				style = style.Foreground(tcell.ColorRed)
-			}
-		}
-		f.setCluster(promptCol+w, promptRow, cluster, style)
-		w += cw
-		i += utf8.RuneCountInString(cluster)
-	}
-	f.term.ShowCursor(promptCol+grapheme.Width(string(f.state.input[:f.state.x])), promptRow)
+	f.drawQueryLocked(promptCol, promptRow, width)
 
 	// Item lines: i=0 is the row closest to the prompt.
 	matched := f.state.matched[topIdx:]
@@ -735,6 +741,21 @@ func lastClusterLen(input []rune) int {
 	return n
 }
 
+// lastWordStart returns where the last run of clusters that aren't white space
+// starts, or 0 if there is none.
+func lastWordStart(input []rune) int {
+	start, at, inWord := 0, 0, false
+	for cluster := range grapheme.All(string(input)) {
+		space := unicode.IsSpace(input[at])
+		if !space && !inWord {
+			start = at
+		}
+		inWord = !space
+		at += utf8.RuneCountInString(cluster)
+	}
+	return start
+}
+
 // clusterEnd returns the first end of a cluster at or after x. An edit at x can
 // join the text on both sides into one cluster, which leaves x inside it.
 func clusterEnd(input []rune, x int) int {
@@ -816,6 +837,13 @@ func (f *finder) flush() {
 // is all we need -- repaintPending is sticky until some frame consumes it.
 func (f *finder) requestRepaint() {
 	f.repaintPending.Store(true)
+	f.requestFilter()
+}
+
+// requestFilter asks the event-loop goroutine to filter and draw. Non-blocking:
+// that goroutine ends when the context does, and a full eventCh means that a
+// filter of the latest input is on its way.
+func (f *finder) requestFilter() {
 	select {
 	case f.eventCh <- struct{}{}:
 	default:
@@ -835,7 +863,7 @@ func (f *finder) readKey(ctx context.Context) error {
 		currentInputLen := len(f.state.input)
 		f.stateMu.RUnlock()
 		if prevInputLen != currentInputLen {
-			f.eventCh <- struct{}{}
+			f.requestFilter()
 		}
 	}()
 
@@ -867,6 +895,12 @@ func (f *finder) readKey(ctx context.Context) error {
 		switch e.Key() {
 		case tcell.KeyEsc, tcell.KeyCtrlC, tcell.KeyCtrlD:
 			return ErrAbort
+		}
+		if f.state.pasting {
+			f.pastedKeyLocked(e)
+			return nil
+		}
+		switch e.Key() {
 		case tcell.KeyBackspace, tcell.KeyBackspace2:
 			x := f.state.x
 			f.state.x -= lastClusterLen(f.state.input[:x])
@@ -893,19 +927,10 @@ func (f *finder) readKey(ctx context.Context) error {
 			// cursor on is spliced back on -- ctrl+w is a delete-backwards,
 			// not a truncate, so text to the right of the cursor survives.
 			x := f.state.x
-			start := x
-			for _, space := range []bool{true, false} {
-				for start > 0 {
-					n := lastClusterLen(f.state.input[:start])
-					if unicode.IsSpace(f.state.input[start-n]) != space {
-						break
-					}
-					start -= n
-				}
-			}
-			if start == x {
+			if x == 0 {
 				return nil // nothing before the cursor to kill
 			}
+			start := lastWordStart(f.state.input[:x])
 			f.state.input = append(f.state.input[:start], f.state.input[x:]...)
 			f.state.x = clusterEnd(f.state.input, start)
 		case tcell.KeyCtrlU:
@@ -970,46 +995,26 @@ func (f *finder) readKey(ctx context.Context) error {
 			f.toggleLocked(f.state.matched[f.state.y])
 			f.scrollAwayFromPrompt(pageSize, len(f.state.matched))
 		default:
-			// Only a plain rune types. Ctrl-letter events carry the letter as
-			// their rune and Alt-x carries x; both are unbound, not text.
-			if e.Key() == tcell.KeyRune && e.Modifiers()&^tcell.ModShift == 0 && e.Rune() != 0 {
-				width, _ := f.term.Size()
-				maxLineWidth := width - 2 - 1
-				// Measure the columns of the result: a wide (CJK) rune takes two,
-				// and one that joins the cluster before it can take none.
-				input := slices.Insert(slices.Clone(f.state.input), f.state.x, e.Rune())
-				if grapheme.Width(string(input)) > maxLineWidth {
-					return nil
-				}
-				f.state.input = input
-				f.state.x = clusterEnd(input, f.state.x+1)
+			if isText(e) {
+				f.insertLocked(e.Rune())
 			}
 		}
+	case *tcell.EventPaste:
+		f.pasteLocked(e.Start())
 	case *tcell.EventMouse:
-		if f.opt.Mouse {
+		if f.opt.Mouse && !f.state.pasting {
 			return f.mouseLocked(e, screenHeight, pageSize)
 		}
 	case *tcell.EventResize:
 		f.term.Clear()
 
-		width, height := f.term.Size()
+		_, height := f.term.Size()
 		// Recompute cursorY for the new page size (strict alignment). Use the
 		// same chrome accounting as the normal path and _draw -- the number-line
 		// shares the prompt row, so chrome above items is chromeRows(opt).
 		newPageSize := height - chromeRows(*f.opt)
 		if newPageSize > 0 {
 			f.state.cursorY = f.state.y % newPageSize
-		}
-
-		maxLineWidth := width - 2 - 1
-		if maxLineWidth < 0 {
-			f.state.input = nil
-			f.state.x = 0
-		} else if grapheme.Width(string(f.state.input)) > maxLineWidth {
-			// Shrunk below the query width: truncate by display columns so wide
-			// runes don't push the visible line past the new edge.
-			f.state.input = []rune(grapheme.Truncate(string(f.state.input), maxLineWidth, ""))
-			f.state.x = len(f.state.input)
 		}
 	}
 	return nil
@@ -1462,9 +1467,10 @@ func (f *finder) confirmSelection() ([]ID, bool) {
 	f.stateMu.Lock()
 	defer f.stateMu.Unlock()
 
-	// Selection is built via Tab, which already rejects unselectable items, so
-	// every entry here is selectable -- and it survives the match set being
-	// filtered down to nothing, so it's checked before anySelectableLocked.
+	// toggleLocked rejects unselectable items and updateLocked drops the ones that
+	// become unselectable, so every entry in selection is selectable. The
+	// selection survives the match set being filtered down to nothing, so it's
+	// checked before anySelectableLocked.
 	if f.multi && len(f.state.selection) > 0 {
 		picks := make([]selectedItem, 0, len(f.state.selection))
 		for id, pos := range f.state.selection {

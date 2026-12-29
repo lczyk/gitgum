@@ -177,16 +177,3 @@ func TestRegressionEdit_DeleteJoins(t *testing.T) {
 		assert.Equal(t, f.state.x, tc.x, "%q", tc.query)
 	}
 }
-
-// An emoji typed part by part can still be completed when the line is full.
-func TestEdit_FullLineStillTakesAJoin(t *testing.T) {
-	f, scr := newGridFinder(t, Opt{}, "item")
-	scr.w = 5 // room for two columns
-	events := make(chan tcell.Event, 1)
-	f.termEventsChan = events
-	for _, r := range astronaut + "x" {
-		events <- tcell.NewEventKey(tcell.KeyRune, r, tcell.ModNone)
-		require.NoError(t, f.readKey(context.Background()))
-	}
-	assert.Equal(t, string(f.state.input), astronaut)
-}

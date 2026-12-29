@@ -12,6 +12,8 @@ import (
 	ff "github.com/lczyk/gitgum/src/fuzzyfinder"
 )
 
+func (s *frameScreen) EnablePaste() { s.paste = true }
+
 func (s *frameScreen) EnableMouse(flags ...tcell.MouseFlags) { s.mouse = flags }
 
 func (s *frameScreen) mouseEvent(row int, b tcell.ButtonMask) {
@@ -177,6 +179,15 @@ func TestMouse_OffByDefault(t *testing.T) {
 	assert.Equal(t, len(scr.mouse), 0)
 	scr.press(tcell.KeyEsc)
 	<-done
+}
+
+func TestPaste_IsToldFromTyping(t *testing.T) {
+	t.Parallel()
+	scr := newFrameScreen(t)
+	done := startFind(ff.NewFeedFrom(items(1)), ff.Opt{Screen: scr})
+	scr.press(tcell.KeyEsc)
+	<-done
+	assert.That(t, scr.paste, "bracketed paste is on")
 }
 
 func TestMouse_AsksForButtonsOnly(t *testing.T) {
