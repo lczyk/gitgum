@@ -359,6 +359,10 @@ type Screen struct {
 	mouseHeld bool
 	mouseUsed bool
 
+	// cursorStyle is the cursor shape wanted, kept across Suspend like paste.
+	// Guarded by mu.
+	cursorStyle tcell.CursorStyle
+
 	winch chan os.Signal
 
 	// finished is closed by Fini, so a ChannelEvents blocked handing over an
@@ -1101,7 +1105,7 @@ func (s *Screen) cleanup() {
 }
 
 // handBack undoes the terminal state takeOver set up: paste and mouse mode,
-// the region or alt screen, raw mode. Caller holds mu. Without a grid nothing
+// the cursor shape, the region or alt screen, raw mode. Caller holds mu. Without a grid nothing
 // was drawn, so nothing is written: a signal queued while a failed Init
 // withdraws its registration still runs cleanup.
 func (s *Screen) handBack() {
@@ -1112,6 +1116,9 @@ func (s *Screen) handBack() {
 		if s.mouse != 0 {
 			s.out.Write([]byte(mouseOff))
 			s.mouseHeld = false
+		}
+		if s.cursorStyle != tcell.CursorStyleDefault {
+			s.out.Write([]byte(cursorStyleSeq(tcell.CursorStyleDefault)))
 		}
 		s.out.Write(finiSequence(s.fullscreen, s.yOrigin))
 		if s.partialCol > 0 {
@@ -1129,8 +1136,8 @@ func (s *Screen) handBack() {
 
 // takeOver sets the terminal up for drawing: raw mode is already entered by
 // the caller; this lays out the region for the current size and cursor
-// position, applies paste and mouse mode, and installs or invalidates the
-// grid. Caller holds mu, and has set pending.
+// position, applies paste and mouse mode and the cursor shape, and installs or
+// invalidates the grid. Caller holds mu, and has set pending.
 func (s *Screen) takeOver(termW, termH, cursorRow, cursorCol int) {
 	if cursorCol-1 <= len(s.pending) {
 		// Nothing left of the cursor but the echo of the type-ahead, which is
@@ -1157,6 +1164,9 @@ func (s *Screen) takeOver(termW, termH, cursorRow, cursorCol int) {
 	}
 	if s.mouse != 0 {
 		s.out.Write([]byte(mouseOn(s.mouse)))
+	}
+	if s.cursorStyle != tcell.CursorStyleDefault {
+		s.out.Write([]byte(cursorStyleSeq(s.cursorStyle)))
 	}
 }
 
