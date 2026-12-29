@@ -14,9 +14,9 @@
 //
 // The renderer was developed based on fzf's LightRenderer (junegunn/fzf,
 // src/tui/light.go). The architecture, ANSI handling approach, and several
-// specific techniques — opening /dev/tty for I/O, using DSR (\e[6n) to
+// specific techniques -- opening /dev/tty for I/O, using DSR (\e[6n) to
 // discover cursor position, scrolling via makeSpace, the ESC-disambiguation
-// timeout — all come from there. Code is freshly written, not copied, but
+// timeout -- all come from there. Code is freshly written, not copied, but
 // credit is due. fzf is MIT-licensed; see LICENSE-fzf at the repo root.
 package litescreen
 
@@ -43,27 +43,10 @@ import (
 	"golang.org/x/term"
 )
 
-// Screen is a tcell-free terminal renderer. It keeps a back buffer of cells;
-// Show diffs against a front buffer and emits only the deltas as ANSI
-// sequences. Input is parsed off /dev/tty in a goroutine, with a short
-// timeout to disambiguate bare ESC from the start of an escape sequence.
-//
-// Two modes selected by the height parameter to New:
-//   - fullscreen (height == 0 or rows == termH): alt-screen entered with
-//     \e[?1049h, restored on Fini
-//   - inline (height nonzero, less than termH): occupies last N rows of
-//     the main screen, preserving prior terminal output above
-//
-// The mode is resolved once at Init and recorded in Screen.fullscreen; it
-// stays pinned for the whole run even if the terminal is resized across the
-// height threshold. yOrigin is purely the region's first row (0 in
-// fullscreen, and also 0 for an inline region anchored at the top row).
-
 // hooks bundles every OS-side dependency the renderer touches. Production
 // wires these to /dev/tty + term + os/signal in realHooks(); tests pass
-// stubs (e.g. testHooks) so Init/handleResize/Fini run end-to-end without
-// touching real terminals or the global signal table. Embedded into Screen
-// so call sites read as `s.enterRaw()` etc. rather than `s.hooks.enterRaw()`.
+// stubs so Init/handleResize/Fini run without real terminals or global
+// signal handlers. Embedded into Screen so call sites read as s.enterRaw().
 type hooks struct {
 	enterRaw func() (restore func(), err error)
 	getSize  func() (int, int)
@@ -321,6 +304,16 @@ func inputFor(r io.Reader) inputSource {
 	return &readerInput{r: r}
 }
 
+// Screen is a tcell-free terminal renderer. Show diffs a back buffer against
+// the last-drawn front buffer and emits only the changed cells as ANSI
+// sequences. Input is parsed off /dev/tty in a goroutine, with a short
+// timeout to disambiguate bare ESC from the start of an escape sequence.
+//
+// Two modes are selected by the height passed to New and pinned at Init:
+//   - fullscreen (height == 0 or resolved rows >= termH): alt-screen via
+//     \e[?1049h, restored on Fini
+//   - inline (height nonzero, resolved rows < termH): occupies N rows on the
+//     main screen, preserving prior terminal output above
 type Screen struct {
 	hooks // OS hooks; embedded so callers say s.enterRaw, s.getSize, etc.
 
@@ -379,14 +372,10 @@ type Screen struct {
 	// Guarded by mu.
 	suspended bool
 
-	// readLoop lifecycle. startReader starts the goroutine (from Init and
-	// Resume); stopReader closes readStop and waits on readDone (from Fini and
-	// Suspend). Fini waits before closing fds -- without that, darwin leaves
-	// readLoop stranded in syscall.Read on the closed fd, where it later
-	// steals input bytes (including DSR responses) intended for the next
-	// Screen. Starting readLoop from the caller's goroutine rather than
-	// inside ChannelEvents keeps the start happens-before the stop wait, so
-	// the race detector is satisfied. bytesCh outlives suspends; readLoop
+	// readLoop lifecycle: startReader spawns it (Init, Resume) and stopReader
+	// closes readStop and waits on readDone (Fini, Suspend). Starting from the
+	// caller's goroutine rather than ChannelEvents guarantees start happens-before
+	// the stop wait for the race detector. bytesCh outlives suspends; readLoop
 	// closes it on EOF (inputEOF), Fini otherwise.
 	readStop chan struct{}
 	readDone chan struct{}
@@ -418,7 +407,7 @@ const (
 //
 //	h == 0           fullscreen
 //	h > 0            exactly h rows
-//	h < 0            termH + h (e.g. -2 → leave 2 rows visible above)
+//	h < 0            termH + h (e.g. -2 -> leave 2 rows visible above)
 //
 // Clamps to [1, termH]; if the request meets or exceeds termH, returns
 // fullscreen.
@@ -523,23 +512,17 @@ func (f *framebuf) set(x, y int, c liteCell) {
 	f.back[y][x] = c
 }
 
-// flush returns the byte stream that updates the terminal from front to
-// back, optionally repositioning the cursor afterwards. yOrigin is the row
-// (0-indexed in the absolute terminal) where row 0 of the framebuf lives.
-// Pass 0 for fullscreen mode; pass termH-rows for inline mode.
-//
-// As a side effect, front is updated to match back so a subsequent flush
-// with no intervening changes emits an empty payload (modulo the
-// cursor-hide/show framing).
 // bufPool reuses output buffers across Show/Sync calls. The hot path emits
 // a few KB on diff redraws and ~width*height*10 on full repaints; without
 // pooling each call paid 1-2 allocs (the backing array, plus the prelude
-// scratch when it escaped through io.Writer.Write). With pooling, the same
-// backing slice is recycled until GC chooses to drop the pool entry.
+// scratch when it escaped through io.Writer.Write).
 var bufPool = sync.Pool{
 	New: func() any { return new(bytes.Buffer) },
 }
 
+// flush returns the ANSI byte stream that updates the terminal from front to
+// back at yOrigin (0-indexed terminal row of framebuf row 0), and updates
+// front to match back.
 func (f *framebuf) flush(yOrigin, cx, cy int, cursorVisible bool) []byte {
 	var buf bytes.Buffer
 	f.flushTo(&buf, yOrigin, cx, cy, cursorVisible)
@@ -618,10 +601,9 @@ func (f *framebuf) flushTo(buf *bytes.Buffer, yOrigin, cx, cy int, cursorVisible
 
 	var prevStyle tcell.Style
 	var styleSet bool
-	// Stack scratch for strconv.AppendInt. Reused across every CUP emit
-	// to avoid the per-call alloc that fmt.Fprintf("%d") incurs once
-	// either coordinate exceeds Go's small-int interface cache (~255) —
-	// the dominant alloc source on wide grids before this change.
+	// stack scratch for strconv.AppendInt: reused across every CUP emit
+	// to avoid per-call allocs once coordinates exceed Go's small-int
+	// interface cache (~255)
 	var scratch [20]byte
 
 	for y := 0; y < f.height; y++ {
@@ -757,9 +739,8 @@ func New(height int) (*Screen, error) {
 }
 
 // NewWithOptions constructs a Screen with custom IO and/or size reporting.
-// If In and Out are both unset, behavior matches New — opens /dev/tty,
-// real raw mode, real signal handlers. If either is set, the Screen runs
-// headless (no raw mode, no signal handlers, no /dev/tty).
+// If In and Out are both unset, behaviour matches New (opens /dev/tty with
+// raw mode and signal handlers). If either is set, the Screen runs headless.
 func NewWithOptions(opts Options) (*Screen, error) {
 	headless := opts.In != nil || opts.Out != nil
 	if !headless {
@@ -814,23 +795,20 @@ func headlessHooks(size func() (int, int)) hooks {
 	}
 }
 
-// queryCursorRow asks the terminal for the cursor's current row using DSR
-// (\e[6n) and parses the reply, a cursor-position report (\e[<row>;<col>R).
-// Returns the 1-indexed row (0 on error/timeout -> callers fall back to
-// bottom-anchored layout) and any type-ahead the user typed before the screen
-// was ready, so Init can replay it into the key stream instead of dropping it.
+// queryCursorPos asks the terminal for the cursor's current position using DSR
+// (\e[6n) and parses the cursor-position report (\e[<row>;<col>R). Returns the
+// 1-indexed (row, col) -- (0, 0) on error/timeout so callers fall back to
+// bottom-anchored layout -- and any type-ahead typed before the screen was
+// ready, so Init can replay it into the key stream instead of dropping it.
 //
 // Type-ahead sits in the tty queue ahead of (or interleaved with) the reply, so
-// we read the lot, pull the row out via splitCPR, and hand back everything that
-// isn't a cursor-position report. A CPR is never something a user can type, so a
-// stray one (e.g. a stale reply from a prior query) is dropped rather than
-// replayed as junk keys.
+// we read everything queued, extract the position via splitCPR, and return the
+// non-CPR bytes. Stray CPRs (e.g. a stale reply from a prior query) are dropped
+// rather than replayed as keys.
 //
-// Reads via raw syscall.Read on the fd in non-blocking mode, blocking in
-// waitReadable between reads; *os.File's runtime poller doesn't reliably support
-// SetReadDeadline on /dev/tty opened via os.OpenFile (darwin), and a
-// goroutine + blocking Read could strand a reader that later steals user
-// keystrokes.
+// Uses raw non-blocking syscall.Read + waitReadable: *os.File's runtime poller
+// doesn't reliably support SetReadDeadline on /dev/tty on darwin, and a
+// goroutine with a blocking Read could strand a reader that steals later keys.
 func queryCursorPos(in *os.File, out *os.File) (row, col int, pending []byte) {
 	fd := int(in.Fd())
 	if err := syscall.SetNonblock(fd, true); err != nil {
@@ -1286,9 +1264,7 @@ func (s *Screen) Fini() {
 			s.stopSignal(s.sigCh)
 			close(s.sigCh)
 		}
-		// Stop readLoop and wait for it BEFORE closing fds. Otherwise the
-		// goroutine sits stranded in syscall.Read on darwin and steals input
-		// (DSR, keystrokes) intended for the next Screen.
+		// stop readLoop before closing fds (see readLoop)
 		s.stopReader()
 		if !s.inputEOF {
 			close(s.bytesCh)
@@ -1424,11 +1400,8 @@ func (s *Screen) Sync() {
 	buf := bufPool.Get().(*bytes.Buffer)
 	defer bufPool.Put(buf)
 	buf.Reset()
-	// Pre-size to the worst-case payload (~10 bytes/cell): every cell is
-	// about to be re-emitted, so one up-front grow beats the doubling
-	// pattern bytes.Buffer would otherwise walk through. After the first
-	// Sync the pool buffer's backing already covers this — Grow on a
-	// large-enough buffer is a no-op.
+	// pre-size for worst-case full repaint (~10 bytes/cell); Grow is a no-op
+	// once the pooled buffer is already large enough
 	buf.Grow(s.fb.width*s.fb.height*10 + 64)
 	s.fb.flushTo(buf, s.yOrigin, s.cursorX, s.cursorY, s.cursorShown())
 	s.out.Write(buf.Bytes())
@@ -1451,11 +1424,8 @@ func cellEqual(a, b liteCell) bool {
 // or input EOFs. The parser handles UTF-8 multibyte runes, control bytes, and the
 // CSI/SS3 escape sequences listed in the package doc.
 func (s *Screen) ChannelEvents(out chan<- tcell.Event, quit <-chan struct{}) {
-	// Don't close `out` on exit, unlike tcell: a receive loop that doesn't
-	// check `ok` would spin on the closed channel.
-	// readLoop is started in Init (caller's goroutine) so its lifecycle is
-	// established before any Fini wait — ChannelEvents just consumes from
-	// the bytes channel Init prepared.
+	// don't close out on exit, unlike tcell: a receive loop that doesn't check
+	// ok would spin on the closed channel. readLoop is already started in Init.
 	bytesCh := s.bytesCh
 	winch := s.winch
 	finished := s.finished

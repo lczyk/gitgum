@@ -132,8 +132,8 @@ func leafItem(code, path string, ns *numstat) filetree.Item {
 }
 
 // treeOpts is how gg draws a working-tree listing: chains folded, box drawing
-// dimmed, height bounded. Shared so the three commands that show one cannot
-// drift apart in how it looks.
+// dimmed, height bounded. Shared by clean and the dirty-tree prompt so both
+// listings look alike.
 func treeOpts(maxLines int) filetree.Opts {
 	return filetree.Opts{Dim: dim, FoldChains: true, MaxLines: maxLines}
 }

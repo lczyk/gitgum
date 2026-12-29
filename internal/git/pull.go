@@ -9,7 +9,7 @@ import (
 )
 
 // PullMode selects how fetched upstream commits are integrated into the
-// current branch. It maps onto git's three integration strategies.
+// current branch.
 type PullMode int
 
 const (

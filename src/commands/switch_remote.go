@@ -81,8 +81,8 @@ func (s *SwitchCommand) planRemoteSelection(remote, branch string) (func() error
 	}, nil
 }
 
-// currentUpstreamShort renders branch's upstream as "<remote>/<branch>" (or the
-// bare branch for a local-tracking one), "" when it has none.
+// currentUpstreamShort renders branch's upstream as "<remote>/<branch>" (or
+// "local/<branch>" for a local-tracking one), "" when it has none.
 func (s *SwitchCommand) currentUpstreamShort(branch string) string {
 	remote, remoteBranch, err := s.repo().GetBranchUpstream(branch)
 	if err != nil || remote == "" {

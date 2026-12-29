@@ -411,7 +411,7 @@ func (c *CloneCommand) resolveShorthand(ref git.RepoRef) (git.RepoRef, error) {
 
 // resolveShorthand probes each modelled forge (concurrently) for a bare
 // "user/repo" ref and returns the ref pinned to the forge that has it. Shared
-// by clone and add-remote. probe must be non-nil.
+// by clone and add-remote. net must be non-nil.
 func resolveShorthand(sel ui.Selector, net network, ref git.RepoRef) (git.RepoRef, error) {
 	// probe every forge concurrently -- independent network reads, so the wait
 	// is max(probe) not sum(probe). preference order (github first) is preserved

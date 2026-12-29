@@ -129,14 +129,13 @@ func walk(s string, base tcell.Style, emit func(rune, tcell.Style)) {
 				i += consumed
 				continue
 			}
-			// Unrecognised escape; consume just the ESC and emit it raw
-			// would corrupt downstream rendering. Drop the ESC byte.
+			// unrecognised escape: drop the ESC byte so it can't corrupt
+			// downstream rendering
 			i++
 			continue
 		}
 		r, sz := utf8.DecodeRuneInString(s[i:])
 		if sz == 0 {
-			// Defensive: malformed UTF-8, skip the byte.
 			i++
 			continue
 		}

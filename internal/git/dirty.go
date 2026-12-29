@@ -18,7 +18,7 @@ import (
 //
 // The scan asks git not to look for untracked files at all rather than
 // dropping them afterwards: on a big tree that walk is most of what a status
-// costs, and this is the read every dirty-tree prompt is gated on.
+// costs, and every dirty-tree prompt waits on this read.
 func (r Repo) DirtyTracked() ([]Entry, error) {
 	_, entries, err := r.Status(ScanOpts{Untracked: UntrackedNone})
 	if err != nil {

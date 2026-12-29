@@ -228,7 +228,7 @@ func (s *StatusCommand) renderChanges(out io.Writer, header func()) error {
 }
 
 // renderHead prints the branch summary line, with the tracking branch
-// rendered switch-style, e.g. "## (origin/)main [ahead 7]". A detached HEAD
+// rendered switch-style, e.g. "* (origin/)main 1a2b3c4 [ahead 7]". A detached HEAD
 // gets the refs that contain it instead of git's bare "## HEAD (no branch)".
 // An operation in progress -- a rebase, merge, cherry-pick, revert or bisect
 // -- is printed under that line. A stopped rebase with a clean tree would
@@ -352,8 +352,7 @@ func headMarker(color bool) string {
 // statusReads is the git output one render pass shares. The scan and the
 // numstat are independent subprocesses, and on a big working tree each costs
 // seconds, so both start before the first section renders: a pass waits
-// max(scan, numstat) rather than their sum, and the two sections that want a
-// scan pay for one.
+// max(scan, numstat) rather than their sum.
 type statusReads struct {
 	scanDone chan struct{}
 	entries  []git.Entry

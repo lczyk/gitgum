@@ -142,8 +142,8 @@ func MultiSelect(prompt string, options []string) ([]string, error) {
 	return out, nil
 }
 
-// RealSelector is the production Selector. Methods delegate to ui.Select,
-// ui.SelectStream, and ui.Confirm, which drive the real fuzzyfinder UI.
+// RealSelector is the production Selector. Methods delegate to the
+// package-level picker functions.
 type RealSelector struct{}
 
 func (RealSelector) Select(prompt string, options []string, initialQuery ...string) (string, error) {

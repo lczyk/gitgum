@@ -257,10 +257,10 @@ func (d *DiffCommand) runWatch() error {
 
 	// primary: the mode tab cycles from. shown with <> braces.
 	// pinned: modes that stay visible across tab switches. shown bold.
-	// 1/2/3: set primary, clear all pins.
+	// 1..N: set primary, clear all pins.
 	// tab: advance primary to next, clear all pins.
 	// shift+tab: pin current primary, advance primary to next.
-	// !/@ /#: toggle pin on that specific mode.
+	// shift+1..N: toggle pin on that specific mode.
 	primaryMode := d.Args.Level
 	if primaryMode == "" {
 		for _, level := range diffModes {

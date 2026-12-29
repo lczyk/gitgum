@@ -93,7 +93,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 
 	// Read synchronously until we have at least one item (or EOF). This avoids
-	// launching the picker — and opening /dev/tty — when stdin is closed empty.
+	// launching the picker -- and opening /dev/tty -- when stdin is closed empty.
 	br := bufio.NewReader(stdin)
 	first, err := readFirstLine(br, !cfg.opt.Ansi)
 	if err != nil {
@@ -108,7 +108,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	defer cancel()
 
 	// If stdin is piped from a producer that may also write to our
-	// terminal's stderr (the classic `find ~ | fuzzyfinder` case — find's
+	// terminal's stderr (the classic `find ~ | fuzzyfinder` case -- find's
 	// "permission denied" lines tear the picker), force full repaints so
 	// the next frame overwrites the garbage. Skipped when stderr isn't a
 	// TTY: the producer's stderr is being captured elsewhere, no tearing.
@@ -159,8 +159,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(res.IDs) == 0 {
 		return exitNoMatch
 	}
-	// Print from the feed rather than res.Items: with --ansi the items are
-	// stripped for the picker, but the output keeps the input's escapes.
+	// Print from the feed: with --ansi the picker strips escapes for matching,
+	// while the feed keeps the original input lines intact.
 	for _, id := range res.IDs {
 		item, ok := src.Get(id)
 		if !ok {

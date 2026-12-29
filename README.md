@@ -12,9 +12,9 @@ A bunch of git commands with an interactive fuzzy-finder UI (used to be [gum](ht
 
 ## Requirements
 
-- `git` >= 2.35.2 (Mar 2022). gg checks the installed version on first use and fails loudly below the floor. Lower bound is driven by the `safe.directory` config gating gg uses to keep parsing stable across machines.
+- `git` >= 2.35.2 (Mar 2022). gg checks the installed version on first use and fails loudly below the floor. The lower bound comes from `-c safe.directory=<dir>`, which gg passes on read commands to operate in repos owned by other UIDs.
 
-The picker is the in-tree [`src/fuzzyfinder`](src/fuzzyfinder) library — a slimmed-down fork of [`ktr0731/go-fuzzyfinder`](https://github.com/ktr0731/go-fuzzyfinder). No external `fzf` binary is required.
+The picker is the in-tree [`src/fuzzyfinder`](src/fuzzyfinder) library -- a slimmed-down fork of [`ktr0731/go-fuzzyfinder`](https://github.com/ktr0731/go-fuzzyfinder). No external `fzf` binary is required.
 
 ## Build
 
@@ -88,15 +88,15 @@ The remote is named after the user/org (`gg add-remote canonical/bonsai-rock` ad
 
 Pick a branch to switch to. Local and remote branches stream into the picker live, deduplicated.
 
-Every selection lands the same way: end up on the branch, then bring it up to date via the [`pull`](#gitgum-pull) flow (fetch + integrate, ff-only by default, PR-aware). So:
+Every selection lands the same way: check out the branch, then bring it up to date via the [`pull`](#gitgum-pull) flow (fetch + integrate, ff-only by default, PR-aware):
 
 - a local branch -> checkout, then pull
 - a remote-only branch -> create a tracking branch (or switch to the existing local counterpart, re-pointing its tracking at this remote -- asked first when the two have diverged), then pull
+- the branch you're already on (the `HEAD` row, selectable) -> a no-op checkout, then pull ("update where I am" with no separate command)
 
-a switch that does not reach its goal -- the pull declined, refused by git, or interrupted -- is taken back: tracking restored, and the checkout undone, so you end where you started.
-- the branch you're already on (the `HEAD` row, selectable) -> a no-op checkout, then pull -- "update where I am" with no separate command
+A switch that does not reach its goal -- because the pull is declined, refused by git, or interrupted -- is undone: tracking is restored and the checkout is reverted so you end where you started.
 
-A branch with no upstream of its own (a purely local branch, or one still tracking the branch it was cut off) just reports there's nothing to pull; a detached HEAD stays unselectable (no branch to update).
+A branch with no upstream of its own (a purely local branch, or one still tracking the branch it was cut off) reports there's nothing to pull; a detached HEAD stays unselectable.
 
 ### `gitgum branch`
 
@@ -156,24 +156,33 @@ Show the working-tree diff as a coloured diffstat -- one row per file with a bar
 
 ### `gitgum push`
 
-Push the current branch. Picks a remote interactively when the branch has no upstream -- or has one git won't push to, such as a differently-named upstream under `push.default=simple` (typically the PR base) -- and otherwise confirms a push to the existing tracking branch. Name a remote -- `gg push <remote>`, or part of one to seed the picker -- to push there instead, even when the branch has an upstream; the upstream then moves to it.
+Push the current branch. Picks a remote interactively when the branch has no upstream -- or has one git won't push to, such as a differently-named upstream under `push.default=simple` (typically the PR base) -- and otherwise confirms a push to the existing tracking branch. Pass `<remote>` (or a prefix to seed the picker) to push elsewhere even when the branch has an upstream; the upstream moves to it.
 
-When the branch pushes to its upstream, push first asks the remote where that branch is now -- one round trip, plus a fetch of just that branch when its tip is new here -- so it compares against fresh remote state rather than a stale tracking ref, then acts on where local sits: strictly ahead pushes as usual; the remote holding commits you lack (a plain push would be rejected as non-fast-forward) is handled without dropping you into a surprise rejection. If a `pull --rebase` would apply cleanly it offers to rebase and push the result; if it would conflict it errors and points you at `gg pull` to integrate manually. A branch that is merely behind is offered a fast-forward instead. Declining any of these -- or a rebase that would conflict -- offers the other remotes rather than stopping, and so does declining a remote you then pick. With none left, a decline says nothing was pushed and a conflict stays an error. A remote that can't be reached (no answer within 15 seconds counts) is handled the same way: the others are offered. If the push after a rebase fails, or you press Ctrl-C part-way, push undoes the rebase and puts any stashed changes back -- unless the remote turns out to have the push already, or can't be asked, in which case it keeps the rebase and prints how to undo it.
+Before pushing to an upstream, push queries the remote for that branch's current tip (one round trip, plus a single-branch fetch if the tip is new) so it compares against live remote state rather than a stale tracking ref:
+
+- strictly ahead -> pushes normally
+- behind -> offers a fast-forward
+- diverged -> if `pull --rebase` would apply cleanly, offers to rebase and push; if it would conflict, errors and points you to `gg pull`
+
+Declining any offer, hitting a rebase conflict, or failing to reach a remote (15s timeout) offers the remaining remotes instead of stopping; declining a chosen remote does the same. With no remotes left, a decline reports nothing was pushed and a conflict stays an error. If the push after a rebase fails or is interrupted with Ctrl-C, push undoes the rebase and restores stashed changes -- unless the remote already received the push or can't be queried, in which case it keeps the rebase and prints how to undo it.
 
 ### `gitgum pull`
 
-Fetch the current branch's upstream and integrate it. Reports "already up to date" when there's nothing new, fast-forwards when the branch is simply behind, and otherwise -- when the two have diverged -- picks the strategy interactively: rebase, merge, reset to the upstream (dropping the local commits, confirmed first), or leave as is. A merge or rebase that stops on a conflict is aborted, so the branch is left as it was. Uncommitted tracked changes are stashed before the pull and popped after, matching the other commands. A shallow clone stays shallow: only new commits are fetched, old history is not backfilled. Pull only ever goes through a remote branch of the same name. A branch that tracks nothing, or tracks a differently-named branch (typically `<remote>/main`, which git adopts when a branch is cut off it), has no upstream of its own: pull errors, and never integrates the other branch, unless a remote has a branch of the same name. When one does (a push without `-u` leaves exactly that), pull offers to track it -- a yes/no for one remote, a picker for several, led by the remote already tracked -- and pulls through it. Declining the offer leaves the tracking alone and pulls nothing. Declining the integration that follows keeps the new tracking, but a failed or cancelled pull takes it back, so the branch is left tracking what it was found tracking. `gitgum switch` makes the same offer for the branch it lands on, asked before it switches, so a cancel there leaves you where you were.
+Fetch the current branch's upstream and integrate it. Reports "already up to date" when there's nothing new, fast-forwards when simply behind, and prompts for a strategy when diverged: rebase, merge, reset to upstream (confirmed first, dropping local commits), or leave as is. A merge or rebase that hits a conflict is aborted so the branch stays unchanged. Tracked uncommitted changes are stashed before the pull and popped after. Shallow clones stay shallow (only new commits are fetched, without backfilling history).
 
-On a `checkout-pr` branch (which has no upstream, see [`checkout-pr`](#gitgum-checkout-pr)) pull instead re-fetches the PR head: fast-forwards if the branch is behind, and on a diverged PR (force-push, or local commits) asks before resetting the branch to the PR head.
+Pull only integrates a remote branch of the same name. A branch with no upstream, or one tracking a differently-named branch (typically `<remote>/main`, inherited when cut off it), errors rather than integrating the other branch -- unless a remote has a branch of the same name (e.g. after a push without `-u`). When one does, pull offers to track it (yes/no for one remote, a picker for several led by the already-tracked remote) and pulls through it. Declining leaves tracking alone and pulls nothing; declining the integration that follows keeps the new tracking; a failed or cancelled pull reverts tracking to what it was. `gitgum switch` makes the same offer before switching so a cancel leaves you where you were.
+
+On a `checkout-pr` branch (which has no upstream, see [`checkout-pr`](#gitgum-checkout-pr)), pull re-fetches the PR head: fast-forwards if behind, and asks before resetting to the PR head if diverged (force-push or local commits).
 
 ### `gitgum delete`
 
-Interactively delete a local branch and optionally its remote tracking branch. The command will:
-- Let you select a branch from the picker
-- Warn before deleting `main` or `master`
-- Prompt to switch branches if you're trying to delete the current branch
-- Ask whether to delete the remote branch of the same name too, when the branch tracks it. An upstream of another name (the `<remote>/main` it was cut off, say) is never offered
-- Attempt a safe delete first (`git branch -d`), falling back to force delete (`git branch -D`) with confirmation
+Interactively delete a local branch and optionally its remote tracking branch:
+
+- pick a branch from the picker
+- warn before deleting `main` or `master`
+- prompt to switch branches if deleting the current branch
+- ask whether to delete the remote branch too when tracking a same-named branch (an upstream of another name, such as `<remote>/main`, is never offered)
+- try a safe delete first (`git branch -d`), falling back to force delete (`git branch -D`) with confirmation
 
 ### `gitgum clean`
 
@@ -211,36 +220,36 @@ Diagnose known inconsistencies in the repo's remote / worktree layout and branch
 - `mismatched-upstream` -- a branch tracking a differently-named remote branch (typically `<remote>/main`, inherited from cutting it off main) while its namesake exists on a remote (warning, since tracking main can be deliberate; suggests retargeting to the namesake, preferring the tracked remote's). `gitgum pull` and `gitgum switch` offer the same retarget.
 - `duplicate-remote` -- two remotes pointing at the same url (warning).
 
-## `fuzzyfinder` (`ff`) — the standalone CLI
+## `fuzzyfinder` (`ff`) -- the standalone CLI
 
-`bin/fuzzyfinder` is a small `fzf`-like CLI built on the same library. Reads items from stdin (one per line), writes the selection to stdout. Stream-friendly — items appear in the picker as they arrive:
+`bin/fuzzyfinder` is a small `fzf`-like CLI built on the same library. Reads items from stdin (one per line), writes the selection to stdout. Stream-friendly -- items appear in the picker as they arrive:
 
 ```bash
 find . -type f | ff
 git branch --format='%(refname:short)' | ff -p 'branch> ' | xargs git checkout
 ```
 
-Flags: `-m`/`--multi`, `-q`/`--query`, `-p`/`--prompt`, `--header`, `-1`/`--select-1`, `--reverse`, `--fast`, `--height=N`, `-v`/`--version`. Exit codes match `fzf` where reasonable: 0 success, 1 no match, 130 cancelled, 2 IO/flag error.
+Flags: `-m`/`--multi`, `-q`/`--query`, `-p`/`--prompt`, `--header`, `-1`/`--select-1`, `--reverse`, `--fast`, `--print-query`, `--ansi`, `--no-negate`, `--height=N`, `--completion`, `-v`/`--version`. Exit codes match `fzf` where reasonable: 0 success, 1 no match, 130 cancelled, 2 IO/flag error.
 
 `--height=N` renders the picker inline at the bottom N rows of the terminal (preserves prior output above) instead of taking over the full screen. `0` (default) is fullscreen; positive N is exact rows; negative N is `terminal_rows + N`.
 
 ## Layout
 
-- [`cmd/gitgum`](cmd/gitgum) — gitgum binary entry point
-- [`cmd/fuzzyfinder`](cmd/fuzzyfinder) — `ff` binary entry point
+- [`cmd/gitgum`](cmd/gitgum) -- gitgum binary entry point
+- [`cmd/fuzzyfinder`](cmd/fuzzyfinder) -- `ff` binary entry point
 - [`src/commands`](src/commands) -- one subcommand per `flags.Commander`, split across one or more files (dispatch separate from core logic where it earns its keep)
 - [`src/filetree`](src/filetree) -- draws paths as a box-drawing tree; shared by `gg status`, `gg clean`, `gg diff` and the dirty-tree prompts
-- [`src/fuzzyfinder`](src/fuzzyfinder) — picker library (originally a fork of `ktr0731/go-fuzzyfinder`, now substring-only matching and a custom renderer)
-- [`src/litescreen`](src/litescreen) — standalone tcell-free ANSI renderer; powers inline (`--height`) mode
-- [`internal/git`](internal/git) — git operations (the `Repo` type for parallel-safe tests, plus CWD-based free functions)
+- [`src/fuzzyfinder`](src/fuzzyfinder) -- picker library (originally a fork of `ktr0731/go-fuzzyfinder`, now substring-only matching and a custom renderer)
+- [`src/litescreen`](src/litescreen) -- standalone tcell-free ANSI renderer; default backend for `fuzzyfinder` (fullscreen and inline `--height` mode)
+- [`internal/git`](internal/git) -- git operations (the `Repo` type for parallel-safe tests, plus CWD-based free functions)
 - [`internal/doctor`](internal/doctor) -- repo-health rules and the `Diagnose` engine behind `gg doctor` (presentation-free)
-- [`internal/ui`](internal/ui) — picker helpers (`Select`, `Confirm`, `ErrCancelled`)
-- [`internal/strutil`](internal/strutil) — string helpers
-- [`internal/testutil/temp_repo`](internal/testutil/temp_repo) — test fixtures
+- [`internal/ui`](internal/ui) -- picker helpers (`Select`, `Confirm`, `ErrCancelled`)
+- [`internal/strutil`](internal/strutil) -- string helpers
+- [`internal/testutil/temp_repo`](internal/testutil/temp_repo) -- test fixtures
 
 ## Known gaps
 
-- **submodules**: not designed or tested with submodules in mind. behaviour is undefined when run inside a repo containing submodules — output may be incomplete or inconsistent. tracked as future work.
+- **submodules**: not designed or tested with submodules in mind. behaviour is undefined when run inside a repo containing submodules -- output may be incomplete or inconsistent. tracked as future work.
 
 ## Vendored licences
 

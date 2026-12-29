@@ -66,7 +66,7 @@ func detachedHeadRows(r git.Repo, locals []git.LocalBranch, color bool) ([]strin
 // local branches, then remote branches with no local counterpart, then tags,
 // each group closest-first.
 // The reads come in two rounds rather than one call per ref as it is found:
-// the four listings are independent of each other, and once the refs are
+// the three listings are independent of each other, and once the refs are
 // known so is the distance measurement for each. Both rounds cost their
 // slowest member instead of their sum, which on a repo with many refs and an
 // old detached HEAD is the difference between a pause and a report.

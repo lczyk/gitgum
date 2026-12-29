@@ -605,5 +605,5 @@ func (r Repo) GetDefaultBranch() (string, error) {
 }
 
 // Free-function shims that operate on the current working directory. These
-// preserve the existing CLI command call sites — production binaries inherit
+// preserve the existing CLI command call sites -- production binaries inherit
 // the user's CWD and these forward to Repo{}.

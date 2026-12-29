@@ -78,8 +78,6 @@ func renderRowInto(buf []byte, slotsBuf *[]Glyph, row Row, numCols int, st Style
 	}
 	buf = writeSlotsTo(buf, slots[:end], st)
 
-	// Label is opaque -- callers embed ANSI codes pre-Layout if they want
-	// per-segment coloring.
 	if row.Node != nil && row.Node.Label != "" {
 		buf = append(buf, ' ')
 		buf = append(buf, row.Node.Label...)

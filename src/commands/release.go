@@ -11,7 +11,7 @@ import (
 	"github.com/lczyk/gitgum/internal/git"
 )
 
-// ReleaseCommand bumps the repo's VERSION (or falls back to the latest tag),
+// ReleaseCommand bumps the repo's VERSION or REVISION file,
 // commits the bump, and creates an annotated tag. The default branch is
 // detected dynamically (origin's HEAD, then "main"/"master" if present);
 // running off it prompts (default no). Tracked uncommitted changes prompt
@@ -217,7 +217,7 @@ func taggedSuffix(made []string) string {
 
 // maxTagsPerPush is github's ceiling: a single push carrying more than this
 // many tags generates no `push` workflow events for any tag in it -- the
-// trigger silently never fires (see case.md). split tag pushes to stay under.
+// trigger silently never fires. Split tag pushes to stay under.
 const maxTagsPerPush = 3
 
 // formatPublishPushes builds the chained `git push` command suggested for

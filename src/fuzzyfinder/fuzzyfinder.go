@@ -80,9 +80,8 @@ type state struct {
 
 	input []rune
 
-	// selection holds the multi-select state. value = selection order (1-based).
-	selection map[ID]int
-	// selectionIdx holds the next index, which is used to a selection's value.
+	// selection holds the multi-select state (value = 1-based selection order).
+	selection    map[ID]int
 	selectionIdx int
 }
 
@@ -241,7 +240,7 @@ func (f *finder) initFinder(entries []entry, opt Opt) error {
 		f.drawTimer = time.AfterFunc(time.Hour, f.drawNow)
 		f.drawTimer.Stop()
 	}
-	f.eventCh = make(chan struct{}, 30) // A large value
+	f.eventCh = make(chan struct{}, 30)
 	f.filterDone = make(chan struct{}, 1)
 
 	if opt.Query != "" {
@@ -480,7 +479,7 @@ func (f *finder) _draw() {
 	}
 	rowAt := func(offset int) int { return promptRow + step*offset }
 
-	// Header line (offset 1 from prompt) — only present when set.
+	// header line (offset 1 from prompt)
 	offset := 1
 	var w int
 	if len(f.opt.Header) > 0 {
@@ -503,7 +502,7 @@ func (f *finder) _draw() {
 	// Number-line: counts + page indicator, drawn at the left of the prompt
 	// row; the prompt and query render to its right separated by a small gap.
 	// Numerators are left-padded with grey '0's (and the page section is
-	// always shown) so the rendered width stays constant as the user types —
+	// always shown) so the rendered width stays constant as the user types --
 	// the prompt column doesn't jump around.
 	totalItems := len(f.state.items)
 	matchedCount := len(f.state.matched)
@@ -951,7 +950,6 @@ func (f *finder) readKey(ctx context.Context) error {
 				// Measure display columns, not rune count -- wide (CJK) runes
 				// take two columns each, so a rune-count cap lets them overflow.
 				if runewidth.StringWidth(string(f.state.input))+runewidth.RuneWidth(e.Rune()) > maxLineWidth {
-					// Discard inputted rune.
 					return nil
 				}
 
@@ -1136,24 +1134,17 @@ func (f *finder) find(ctx context.Context, feed *Feed, opt Opt) ([]ID, error) {
 		return nil, fmt.Errorf("failed to initialize the fuzzy finder: %w", err)
 	}
 
-	// Teardown runs in the reverse of this registration order, and the order
-	// matters: cancel first so the background goroutines stop queueing work,
-	// then drop any frame already queued, and only then hand the terminal
-	// back. Getting this backwards -- which is what a defer inside runLoop
-	// did, since that returns before find unwinds -- let a queued redraw
-	// write onto a terminal already restored to cooked mode.
+	// teardown runs in reverse registration order: cancel first so background
+	// goroutines stop queueing work, drop any queued frame, then restore the
+	// terminal so no redraw can land after cooked mode is back
 	defer f.finiTerm()
 	defer f.stopDrawing()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
 	if opt.RedrawAggressive {
-		// The repaint runs for as long as the picker is open, not just while
-		// items are arriving: the producer's stdout (our items) and stderr
-		// (the bytes that tear us) are independent streams, so a feed that
-		// has gone quiet is no evidence the producer has stopped writing to
-		// the terminal. `find / -name '*.foo'` spends most of its life in
-		// exactly that state.
+		// keep repainting while open: a quiet feed doesn't mean the producer
+		// stopped writing to stderr
 		go func() {
 			ticker := time.NewTicker(repaintInterval)
 			defer ticker.Stop()
@@ -1214,9 +1205,8 @@ func parseAnsiItems(items []string) ([]string, [][]ansi.StyleSpan) {
 }
 
 // runLoop drives the picker until the user confirms, aborts, or ctx ends.
-// Teardown belongs to find, not here: a defer in this function runs while
-// find's own goroutines are still live, which is the ordering bug it used to
-// have.
+// Teardown belongs to find, not here: a defer in runLoop would run while
+// find's own goroutines are still live.
 func (f *finder) runLoop(ctx context.Context, feed *Feed) ([]ID, error) {
 	var spin <-chan time.Time
 	done := feed.Done()
@@ -1268,10 +1258,7 @@ func (f *finder) runLoop(ctx context.Context, feed *Feed) ([]ID, error) {
 				continue
 			}
 			f.draw(0)
-			// non-blocking signal so tests can sync on a fully
-			// processed event (filter + draw). buffered 1 +
-			// non-blocking send means production never stalls
-			// here when nothing is waiting.
+			// test sync: signal after filter+draw (see finder.filterDone)
 			select {
 			case f.filterDone <- struct{}{}:
 			default:
@@ -1434,7 +1421,7 @@ func (f *finder) anySelectableLocked() bool {
 
 // confirmSelection resolves what Enter should do. Three outcomes:
 //   - (idxs, true): confirmed selection
-//   - ([]int{}, true): no matched item is selectable, so the picker cannot
+//   - ([]ID{}, true): no matched item is selectable, so the picker cannot
 //     produce a selection -- end it with an empty result rather than trapping
 //     the user (Enter would otherwise be a dead key).
 //   - (nil, false): selectable matches exist but the cursor sits on an

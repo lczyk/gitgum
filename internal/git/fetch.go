@@ -37,7 +37,7 @@ func (r Repo) SyncTrackingRef(remote, branch, tip string) error {
 // pulling the history between here and there -- git records a new shallow
 // point for it rather than walking its ancestry.
 //
-// Servers gate unadvertised-object requests behind uploadpack.allowReachableSHA1InWant;
+// Servers guard unadvertised-object requests behind uploadpack.allowReachableSHA1InWant;
 // github and gitlab enable it, plenty of self-hosted servers do not, so callers
 // must be ready for this to fail for permission rather than for absence.
 func (r Repo) FetchObject(remote, sha string) error {

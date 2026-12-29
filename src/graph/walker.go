@@ -3,10 +3,9 @@ package graph
 // ------ active-lanes row-walker ------------------------------------------------
 //
 // Model: walk nodes newest-first maintaining `lanes` -- one column per live
-// edge, each carrying the id of the parent node it heads toward. A column
-// hosts exactly one edge at a time, so occupancy is exact by construction and
-// a lane can never be packed onto a column another edge crosses. That is the
-// whole point: it dissolves the disconnection class the legacy compaction hit.
+// edge, each carrying the id of the parent node it heads toward. Each column
+// hosts at most one edge at a time, so occupancy is exact by construction and
+// lanes never collide or disconnect.
 //
 // Per node we emit: optional fan-in connector rows (children converging),
 // the node row, optional fan-out connector rows (extra parents diverging).

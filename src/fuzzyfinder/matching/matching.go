@@ -93,7 +93,7 @@ func matchesFold(s string, needles []needle) bool {
 // containsFold reports whether lowerSubstr (already lowercase) is a substring
 // of s (mixed case), case-insensitively. ASCII-only strings use a byte-level
 // fast path (zero allocs). If either string contains non-ASCII bytes, falls
-// back to strings.ToLower + strings.Contains — rare in typical branch /
+// back to strings.ToLower + strings.Contains -- rare in typical branch /
 // file-name workloads, so the alloc hit is negligible.
 func containsFold(s, lowerSubstr string) bool {
 	if len(lowerSubstr) == 0 {

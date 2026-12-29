@@ -32,7 +32,7 @@ func (r Repo) Worktrees() ([]Worktree, error) {
 //	HEAD abc1234...
 //	detached
 //
-// Entries are separated by blank lines; unknown attributes (locked, prunable)
+// Entries are separated by blank lines; unknown attributes (e.g. locked)
 // are ignored. Exposed for callers that already hold the raw text; most should
 // use Repo.Worktrees instead.
 func ParseWorktreePorcelain(raw string) []Worktree {

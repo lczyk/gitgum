@@ -60,7 +60,7 @@ var typeBoldColor = map[string]string{
 // is preserved so callers can pass a "<gap><subject>" trail directly.
 //
 // For `release:` commits, if the subject text after `release: ` matches one
-// of the supplied tag names, that text is also rendered in bold orange.
+// of the supplied tag names, that text is also rendered in bold yellow.
 // Pass nil tags when no tag info is available.
 func colorCommitSubject(s string, tags []string) string {
 	if !colorEnabled() {

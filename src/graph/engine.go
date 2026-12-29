@@ -143,9 +143,8 @@ func (st *layoutState) sort() {
 		}
 	}
 
-	// Sorted once, not once per pop: walk never adds to ready and every key
-	// below is fixed for the duration, so re-sorting each iteration only
-	// reproduced this order. ID is unique and last, so the order is total.
+	// sorted once: walk never adds to ready and every key below is fixed.
+	// ID is unique and last, so the order is total.
 	sort.Slice(ready, func(i, j int) bool {
 		a, b := ready[i], ready[j]
 		if a.float != b.float {
@@ -162,9 +161,9 @@ func (st *layoutState) sort() {
 
 	row := n - 1 // assign rows newest-first
 
-	// walk places ns and recurses into non-primary ancestors immediately, so
-	// secondary-parent chains appear right after the merge node. primary-edge
-	// continuations go through the ready queue keyed by date.
+	// walk places ns and recurses into non-primary ancestors immediately so
+	// secondary-parent chains appear right after the merge node, then continues
+	// down the primary parent once its other children are placed.
 	var walk func(ns *nodeState)
 	walk = func(ns *nodeState) {
 		if ns.placed {
@@ -204,9 +203,9 @@ func (st *layoutState) sort() {
 			}
 		}
 
-		// Primary parent: walk if ready. A shared-chain descent above may have
-		// placed it already, which walk shrugs off. Falls through to the ready
-		// queue when other children are still pending.
+		// primary parent: walk if ready. A shared-chain descent above may have
+		// placed it already, which walk shrugs off; otherwise the last
+		// remaining child walks it once pending hits 0.
 		if fp != nil && fp.pending == 0 {
 			walk(fp)
 		}

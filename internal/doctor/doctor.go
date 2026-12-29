@@ -359,7 +359,7 @@ func RepoDirIndex(base, repo string) (int, bool) {
 // checkPRBranchNaming flags local branches using the old "pr-N" scheme (gg now
 // names PR branches pr/<remote>/<number>). When the remote is unambiguous -- a
 // sole remote, or a sole forge remote -- it's fixable with a rename; the new
-// name lets readPRMeta's name fallback drive gg pull. With several remotes the
+// name lets pr.ReadMeta's name fallback drive gg pull. With several remotes the
 // remote can't be inferred, so it's a warning.
 func checkPRBranchNaming(f *facts) []Finding {
 	if f.branchesErr != nil {

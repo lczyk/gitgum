@@ -41,8 +41,7 @@ func (c *cmdIO) sel() ui.Selector {
 	return ui.RealSelector{}
 }
 
-// repo returns the cmdIO's Repo. Zero value (Repo{Dir: ""}) targets the
-// process cwd, matching the prior free-function git.X() behaviour.
+// repo returns the cmdIO's Repo. The zero value targets the process cwd.
 func (c *cmdIO) repo() git.Repo {
 	return c.Repo
 }

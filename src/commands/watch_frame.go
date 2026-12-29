@@ -68,9 +68,9 @@ func (f *watchFrame) End() {
 }
 
 // Header paints row 0 with the canonical
-// `last update: HH:MM:SS -- <interval-text> (<key-hints>)` line in dim.
-// intervalText is the part between `--` and the key-hint parens, e.g.
-// `2.0s` or `interval 2.0s`. Bumps the header-rows counter so Body
+// `last update: HH:MM:SS -- <interval> (<key-hints>)` line in dim.
+// intervalLabel is an optional prefix before the formatted interval, e.g.
+// "interval" for "interval 2.0s". Bumps the header-rows counter so Body
 // knows where to start.
 func (f *watchFrame) Header(interval watchInterval, intervalLabel, keyHints string) {
 	dim := tcell.StyleDefault.Dim(true)

@@ -15,10 +15,9 @@ import (
 	"github.com/lczyk/gitgum/internal/ui"
 )
 
-// versionMention is a single line in a tracked manifest/lockfile that
-// references the current project version. The release command prints these
-// as a heads-up so the user can bump downstream files (Cargo.toml,
-// package.json, ...) by hand before re-running the release.
+// versionMention is a single line in a tracked file that references the
+// current project version. The release command offers these in a multi-select
+// picker so the user can choose which ones to auto-update.
 type versionMention struct {
 	path string // relative to repo root
 	line int

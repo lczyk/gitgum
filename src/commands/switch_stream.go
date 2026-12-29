@@ -200,9 +200,7 @@ func streamBranches(ctx context.Context, r git.Repo, errOut io.Writer, currentBr
 
 	checkedOut := streamLocalBranches(ctx, r, errOut, queue, currentBranch, opts)
 
-	// One listing covers every remote: git lists them all whichever one you
-	// ask about, so a producer per remote used to mean a full listing per
-	// remote, each throwing away all but its own share.
+	// One listing covers every remote, since git lists all remote refs at once.
 	var byRemote map[string][]string
 	if len(remotes) > 0 {
 		var err error

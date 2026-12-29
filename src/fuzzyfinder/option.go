@@ -19,11 +19,11 @@ type Opt struct {
 	// Multi lets the user select multiple items via Tab. When false, the
 	// result carries at most one element.
 	Multi bool
-	// Height controls inline rendering. Counts item rows only — the prompt
+	// Height controls inline rendering. Counts item rows only -- the prompt
 	// and number-line (and header, when set) are drawn in addition.
 	//   0   fullscreen (alt-screen)
 	//   N>0 N visible item rows; prompt+number-line+header drawn above/below
-	//   N<0 terminal_rows + N (raw band size, unchanged from prior behavior)
+	//   N<0 terminal_rows + N (raw band size)
 	// Honored only by the default litescreen renderer; a Screen injected
 	// via Opt.Screen interprets size itself.
 	Height int
@@ -53,7 +53,7 @@ type Opt struct {
 	// Screen injects a custom rendering backend. Nil (default) makes the
 	// picker create its own litescreen backend sized by Height. When set,
 	// the screen must be uninitialised; the picker takes ownership for the
-	// duration of the run — it calls Init, wires event delivery, and Finis
+	// duration of the run -- it calls Init, wires event delivery, and Finis
 	// the screen on exit.
 	Screen Screen
 }
