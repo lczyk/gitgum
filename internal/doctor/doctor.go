@@ -155,7 +155,7 @@ func checkRemoteNaming(f *facts) []Finding {
 		if name != ref.Owner() {
 			out = append(out, Finding{Check: "remote-naming", Severity: SevFixable,
 				Message: fmt.Sprintf("remote %q points at %s user %q but is not named after it", name, ref.Forge, ref.Owner()),
-				Fixes:   []string{fmt.Sprintf("git remote rename %s %s", name, ref.Owner())}})
+				Fixes:   []string{fmt.Sprintf("git remote rename %s %s", shellQuote(name), shellQuote(ref.Owner()))}})
 		}
 	}
 	return out
@@ -426,7 +426,7 @@ func checkPRBranchNaming(f *facts) []Finding {
 			newName := pr.BranchName(remote, numbers[i])
 			out = append(out, Finding{Check: "pr-branch-naming", Severity: SevFixable,
 				Message: fmt.Sprintf("branch %q uses the old pr-N naming; gg now names PR branches pr/<remote>/<number>", b),
-				Fixes:   []string{fmt.Sprintf("git branch -m %s %s", b, newName)}})
+				Fixes:   []string{fmt.Sprintf("git branch -m %s %s", shellQuote(b), shellQuote(newName))}})
 		} else {
 			out = append(out, Finding{Check: "pr-branch-naming", Severity: SevWarning,
 				Message: fmt.Sprintf("branch %q uses the old pr-N naming; rename to pr/<remote>/%d (which remote is ambiguous -- several configured)", b, numbers[i])})
@@ -511,7 +511,7 @@ func checkGoneUpstreams(f *facts) []Finding {
 		}
 		out = append(out, Finding{Check: "gone-upstream", Severity: SevWarning,
 			Message: fmt.Sprintf("branch %q tracks an upstream that no longer exists on the remote", b.Name),
-			Fixes:   []string{"git branch --unset-upstream " + b.Name, "git branch -d " + b.Name}})
+			Fixes:   []string{"git branch --unset-upstream " + shellQuote(b.Name), "git branch -d " + shellQuote(b.Name)}})
 	}
 	return out
 }
@@ -583,7 +583,7 @@ func checkMismatchedUpstreams(f *facts) []Finding {
 }
 
 func setUpstreamFix(remote, branch string) string {
-	return fmt.Sprintf("git branch --set-upstream-to=%s/%s %s", remote, branch, branch)
+	return fmt.Sprintf("git branch --set-upstream-to=%s %s", shellQuote(remote+"/"+branch), shellQuote(branch))
 }
 
 func setUpstreamFixes(remotes []string, branch string) []string {
@@ -610,7 +610,7 @@ func checkReservedRemoteNames(f *facts) []Finding {
 		target := "<name>"
 		if url, err := f.remoteURL(name); err == nil {
 			if ref, ok := git.ParseRepoRef(url); ok && ref.Forge != git.ForgeUnknown {
-				target = ref.Owner()
+				target = shellQuote(ref.Owner())
 			}
 		}
 		return []Finding{{Check: "reserved-remote-name", Severity: SevWarning,

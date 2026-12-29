@@ -438,3 +438,18 @@ func TestCheckNamesakes_RemoteBranchesError(t *testing.T) {
 	assert.Equal(t, len(checkUntrackedNamesakes(f)), 1)
 	assert.Equal(t, len(checkMismatchedUpstreams(f)), 0)
 }
+
+// REGRESSION: branch names weren't quoted, so the shell could read a semicolon in one
+// as the end of the command.
+func TestFixes_QuoteBranchNames(t *testing.T) {
+	t.Parallel()
+	dir := temp_repo.NewRepo(t)
+	temp_repo.RunGit(t, dir, "remote", "add", "origin", "https://github.com/x/y")
+	temp_repo.RunGit(t, dir, "branch", "a;b")
+	temp_repo.RunGit(t, dir, "config", "branch.a;b.remote", "origin")
+	temp_repo.RunGit(t, dir, "config", "branch.a;b.merge", "refs/heads/a;b")
+	findings := checkGoneUpstreams(newFacts(git.Repo{Dir: dir}))
+	require.Len(t, findings, 1)
+	assert.EqualArrays(t, findings[0].Fixes, []string{"git branch --unset-upstream 'a;b'", "git branch -d 'a;b'"})
+	assert.Equal(t, setUpstreamFix("origin", "a;b"), "git branch --set-upstream-to='origin/a;b' 'a;b'")
+}
