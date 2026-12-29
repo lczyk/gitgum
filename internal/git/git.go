@@ -464,6 +464,38 @@ func (r Repo) BranchExists(branch string) bool {
 	return err == nil && stdout != ""
 }
 
+// BranchRev returns the full ref name of a branch, for git commands where the plain
+// name could also mean a tag. "HEAD", which GetCurrentBranch returns when HEAD is
+// detached, stays as it is.
+func BranchRev(branch string) string {
+	if branch == "HEAD" {
+		return branch
+	}
+	return "refs/heads/" + branch
+}
+
+// BranchTip returns the commit of a branch, or "" if there is no such branch.
+func (r Repo) BranchTip(branch string) (string, error) {
+	ref := BranchRev(branch)
+	stdout, _, err := r.run("for-each-ref", "--format=%(refname) %(objectname)", ref)
+	for line := range strings.SplitSeq(stdout, "\n") {
+		if tip, ok := strings.CutPrefix(line, ref+" "); ok {
+			return tip, err
+		}
+	}
+	return "", err
+}
+
+// Unborn reports whether HEAD is on a branch that has no commit yet.
+func (r Repo) Unborn() (bool, error) {
+	ref, _, err := r.run("symbolic-ref", "HEAD")
+	if err != nil {
+		return false, err
+	}
+	tip, err := r.BranchTip(strings.TrimPrefix(ref, "refs/heads/"))
+	return err == nil && tip == "", err
+}
+
 // GetCurrentBranch returns the name of the current branch.
 func (r Repo) GetCurrentBranch() (string, error) {
 	stdout, _, err := r.run("rev-parse", "--abbrev-ref", "HEAD")

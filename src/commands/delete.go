@@ -147,6 +147,10 @@ func (d *DeleteCommand) deleteLocal(branch string) error {
 	// anything, so the force question joins the others up front instead of
 	// arriving after an attempt that had to fail to be informative. Every
 	// question is now asked before anything is deleted.
+	tip, err := d.repo().GetCommitHash(git.BranchRev(branch))
+	if err != nil {
+		return fmt.Errorf("getting the commit of '%s': %w", localRef(branch), err)
+	}
 	force := !d.repo().BranchMerged(branch)
 	if force {
 		what := "the local branch"
@@ -164,11 +168,19 @@ func (d *DeleteCommand) deleteLocal(branch string) error {
 		}
 	}
 
-	flag := "-d"
-	if force {
-		flag = "-D"
+	// Delete the remote branch first, so that a failure leaves both.
+	if needsToDeleteRemote {
+		if err := d.deleteOnRemote(remoteName, remoteBranchName); err != nil {
+			return err
+		}
 	}
-	if _, stderr, err := d.repo().RunWrite("branch", flag, branch); err != nil {
+
+	if now, err := d.repo().GetCommitHash(git.BranchRev(branch)); err != nil || now != tip {
+		return fmt.Errorf("'%s' moved meanwhile, so it was not deleted", localRef(branch))
+	}
+	// -D since the merge into HEAD is already checked. -d refuses a merged branch that
+	// is ahead of its upstream.
+	if _, stderr, err := d.repo().RunWrite("branch", "-D", branch); err != nil {
 		return fmt.Errorf("deleting '%s': %w: %s", localRef(branch), err, strings.TrimSpace(stderr))
 	}
 	if force {
@@ -176,14 +188,19 @@ func (d *DeleteCommand) deleteLocal(branch string) error {
 	} else {
 		fmt.Fprintf(d.out(), "Deleted '%s'.\n", localRef(branch))
 	}
+	return nil
+}
 
-	if needsToDeleteRemote {
-		if err := d.repo().RunWriteStream("push", "--delete", remoteName, remoteBranchName); err != nil {
+// deleteOnRemote deletes branch from remote and says so. It names the ref in full, or
+// git could delete a tag of that name instead.
+func (d *DeleteCommand) deleteOnRemote(remote, branch string) error {
+	if err := d.repo().RunWriteStream("push", "--delete", remote, git.BranchRev(branch)); err != nil {
+		// A push can report an error after the remote has deleted the branch.
+		if _, exists, probeErr := d.repo().RemoteBranchTip(remote, branch); exists || probeErr != nil {
 			return fmt.Errorf("deleting remote branch: %w", err)
 		}
-		fmt.Fprintf(d.out(), "Deleted remote branch '%s/%s'.\n", remoteName, remoteBranchName)
 	}
-
+	fmt.Fprintf(d.out(), "Deleted remote branch '%s/%s'.\n", remote, branch)
 	return nil
 }
 
@@ -202,9 +219,11 @@ func (d *DeleteCommand) deleteRemoteOnly(remote, branch string) error {
 		return nil
 	}
 
-	if err := d.repo().RunWriteStream("push", "--delete", remote, branch); err != nil {
+	// deleteOnRemote doesn't notice if the branch is already gone.
+	if _, exists, err := d.repo().RemoteBranchTip(remote, branch); err != nil {
 		return fmt.Errorf("deleting remote branch: %w", err)
+	} else if !exists {
+		return fmt.Errorf("deleting remote branch: '%s' has no branch '%s'", remote, branch)
 	}
-	fmt.Fprintf(d.out(), "Deleted remote branch '%s/%s'.\n", remote, branch)
-	return nil
+	return d.deleteOnRemote(remote, branch)
 }
