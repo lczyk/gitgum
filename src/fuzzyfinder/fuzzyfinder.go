@@ -409,6 +409,13 @@ func (f *finder) parseItem(raw string) (string, []ansi.StyleSpan) {
 	if f.opt == nil || !f.opt.Ansi {
 		return raw, nil
 	}
+	return parseAnsi(raw)
+}
+
+func parseAnsi(raw string) (string, []ansi.StyleSpan) {
+	if !strings.Contains(raw, "\x1b") {
+		return ansi.Strip(raw), nil // PERF: most items have no colour
+	}
 	return ansi.Strip(raw), ansi.ParseStyles(raw, tcell.StyleDefault)
 }
 
@@ -1218,8 +1225,7 @@ func parseAnsiItems(items []string) ([]string, [][]ansi.StyleSpan) {
 	stripped := make([]string, len(items))
 	styled := make([][]ansi.StyleSpan, len(items))
 	for i, raw := range items {
-		styled[i] = ansi.ParseStyles(raw, tcell.StyleDefault)
-		stripped[i] = ansi.Strip(raw)
+		stripped[i], styled[i] = parseAnsi(raw)
 	}
 	return stripped, styled
 }

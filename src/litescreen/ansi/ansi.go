@@ -12,7 +12,6 @@
 package ansi
 
 import (
-	"fmt"
 	"sort"
 	"strconv"
 	"strings"
@@ -33,10 +32,11 @@ type StyledRune struct {
 // Non-SGR escapes are skipped (consumed, discarded).
 func Parse(s string, base tcell.Style) []StyledRune {
 	out := make([]StyledRune, 0, len(s))
-	emit := func(r rune, st tcell.Style) {
-		out = append(out, StyledRune{R: r, Style: st})
-	}
-	walk(s, base, emit)
+	walk(s, base, func(text string, st tcell.Style) {
+		for _, r := range text {
+			out = append(out, StyledRune{R: r, Style: st})
+		}
+	})
 	return out
 }
 
@@ -63,11 +63,11 @@ func ParseStyles(s string, base tcell.Style) []StyleSpan {
 	// coloured input.
 	out := make([]StyleSpan, 0, strings.Count(s, "\x1b")+1)
 	i := 0
-	walk(s, base, func(_ rune, st tcell.Style) {
+	walk(s, base, func(text string, st tcell.Style) {
 		if len(out) == 0 || out[len(out)-1].Style != st {
 			out = append(out, StyleSpan{Start: i, Style: st})
 		}
-		i++
+		i += utf8.RuneCountInString(text)
 	})
 	if len(out) == 0 {
 		return nil // no runes: nothing to hand back, and nothing worth keeping
@@ -118,33 +118,29 @@ func WriteToScreen(set func(x, y int, mainc rune, combc []rune, style tcell.Styl
 	return x, y
 }
 
-// walk drives the parser, calling emit for every rune (including newlines)
-// with its associated style. Pure -- no allocations beyond what the
-// callback does.
-func walk(s string, base tcell.Style, emit func(rune, tcell.Style)) {
+// walk drives the parser, calling emit for the text (including newlines)
+// between escapes, with its style. The text is never empty, and it can hold
+// invalid UTF-8. Pure -- no allocations beyond what the callback does.
+func walk(s string, base tcell.Style, emit func(string, tcell.Style)) {
 	cur := base
-	i := 0
-	for i < len(s) {
-		c := s[i]
-		if c == 0x1b {
-			consumed, newStyle, ok := handleEscape(s[i:], cur, base)
-			if ok {
-				cur = newStyle
-				i += consumed
-				continue
-			}
+	for s != "" {
+		esc := strings.IndexByte(s, 0x1b)
+		if esc < 0 {
+			emit(s, cur)
+			return
+		}
+		if esc > 0 {
+			emit(s[:esc], cur)
+			s = s[esc:]
+		}
+		if consumed, style, ok := handleEscape(s, cur, base); ok {
+			cur = style
+			s = s[consumed:]
+		} else {
 			// unrecognised escape: drop the ESC byte so it can't corrupt
 			// downstream rendering
-			i++
-			continue
+			s = s[1:]
 		}
-		r, sz := utf8.DecodeRuneInString(s[i:])
-		if sz == 0 {
-			i++
-			continue
-		}
-		emit(r, cur)
-		i += sz
 	}
 }
 
@@ -405,68 +401,89 @@ func clampChannel(v int) int32 {
 // Returns "" for the default style (no attrs, default fg+bg) so callers can
 // skip writes when nothing needs to change. Inverse of the Parse direction.
 func StyleToSGR(st tcell.Style) string {
-	fg, bg, attr := st.Decompose()
-	var params []string
-	if attr&tcell.AttrBold != 0 {
-		params = append(params, "1")
-	}
-	if attr&tcell.AttrDim != 0 {
-		params = append(params, "2")
-	}
-	if attr&tcell.AttrItalic != 0 {
-		params = append(params, "3")
-	}
-	if attr&tcell.AttrUnderline != 0 {
-		params = append(params, "4")
-	}
-	if attr&tcell.AttrBlink != 0 {
-		params = append(params, "5")
-	}
-	if attr&tcell.AttrReverse != 0 {
-		params = append(params, "7")
-	}
-	if attr&tcell.AttrStrikeThrough != 0 {
-		params = append(params, "9")
-	}
-	params = appendColor(params, fg, 30)
-	params = appendColor(params, bg, 40)
-	if len(params) == 0 {
-		return ""
-	}
-	return "\x1b[" + strings.Join(params, ";") + "m"
+	return string(AppendSGR(nil, st))
 }
 
-// appendColor appends the SGR parameter selecting c, where base is 30 for the
-// foreground and 40 for the background. The first 16 palette entries use the
-// classic 30-37/90-97 (40-47/100-107) codes so the terminal's own palette
-// applies even where the extended forms are unsupported; the rest of the
-// palette uses 38;5;n and RGB colours 38;2;r;g;b.
-func appendColor(params []string, c tcell.Color, base int) []string {
+var sgrAttrs = [...]struct {
+	attr tcell.AttrMask
+	code byte
+}{
+	{tcell.AttrBold, '1'},
+	{tcell.AttrDim, '2'},
+	{tcell.AttrItalic, '3'},
+	{tcell.AttrUnderline, '4'},
+	{tcell.AttrBlink, '5'},
+	{tcell.AttrReverse, '7'},
+	{tcell.AttrStrikeThrough, '9'},
+}
+
+// AppendSGR is StyleToSGR for callers that build their output in a buffer.
+func AppendSGR(b []byte, st tcell.Style) []byte {
+	fg, bg, attr := st.Decompose()
+	at := len(b)
+	b = append(b, "\x1b["...)
+	params := len(b)
+	for _, a := range sgrAttrs {
+		if attr&a.attr != 0 {
+			b = append(b, a.code, ';')
+		}
+	}
+	b = appendColor(b, fg, 30)
+	b = appendColor(b, bg, 40)
+	if len(b) == params {
+		return b[:at]
+	}
+	b[len(b)-1] = 'm' // in place of the last separator
+	return b
+}
+
+// appendColor appends the SGR parameters selecting c, each with a ';' after it,
+// where base is 30 for the foreground and 40 for the background. The first 16
+// palette entries use the classic 30-37/90-97 (40-47/100-107) codes so the
+// terminal's own palette applies even where the extended forms are unsupported;
+// the rest of the palette uses 38;5;n and RGB colours 38;2;r;g;b.
+func appendColor(b []byte, c tcell.Color, base int) []byte {
+	param := func(n int) { b = append(strconv.AppendInt(b, int64(n), 10), ';') }
+	n := int(c - tcell.ColorValid)
 	switch {
 	case !c.Valid():
 		// the default, or tcell's ColorReset and ColorNone
-		return params
 	case c > tcell.Color255:
-		r, g, b := c.RGB()
-		return append(params, fmt.Sprintf("%d;2;%d;%d;%d", base+8, r, g, b))
-	}
-	n := int(c - tcell.ColorValid)
-	switch {
+		r, g, bl := c.RGB()
+		param(base + 8)
+		param(2)
+		param(int(r))
+		param(int(g))
+		param(int(bl))
 	case n < 8:
-		return append(params, strconv.Itoa(base+n))
+		param(base + n)
 	case n < 16:
-		return append(params, strconv.Itoa(base+60+n-8))
+		param(base + 60 + n - 8)
+	default:
+		param(base + 8)
+		param(5)
+		param(n)
 	}
-	return append(params, fmt.Sprintf("%d;5;%d", base+8, n))
+	return b
 }
 
 // Strip removes ANSI escape sequences from s, returning only the rune
-// payload. Convenience for callers that want plain text without styling.
+// payload. Convenience for callers that want plain text without styling. Valid
+// UTF-8 without escapes comes back as it is, without a copy.
 func Strip(s string) string {
+	if strings.IndexByte(s, 0x1b) < 0 && utf8.ValidString(s) {
+		return s
+	}
 	var b strings.Builder
 	b.Grow(len(s))
-	walk(s, tcell.StyleDefault, func(r rune, _ tcell.Style) {
-		b.WriteRune(r)
+	walk(s, tcell.StyleDefault, func(text string, _ tcell.Style) {
+		if utf8.ValidString(text) {
+			b.WriteString(text)
+			return
+		}
+		for _, r := range text { // invalid bytes become U+FFFD
+			b.WriteRune(r)
+		}
 	})
 	return b.String()
 }

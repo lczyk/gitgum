@@ -28,19 +28,13 @@ import (
 	"os"
 	"os/signal"
 	"runtime"
-	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/gdamore/tcell/v2"
-	"github.com/lczyk/gitgum/src/litescreen/ansi"
-	"github.com/lczyk/gitgum/src/litescreen/grapheme"
-	"github.com/mattn/go-runewidth"
 	"golang.org/x/sys/unix"
 	"golang.org/x/term"
 )
@@ -446,307 +440,6 @@ func resolveHeight(h, termH int) (int, bool) {
 		return termH, true
 	}
 	return rows, false
-}
-
-type liteCell struct {
-	mainc rune
-	combc []rune
-	style tcell.Style
-}
-
-// framebuf is the rendering compositor: holds the back (intended) and front
-// (last-drawn) cell grids and produces ANSI byte streams that transform
-// front into back. Pulled out of Screen so the diff/SGR/wide-rune logic
-// is testable without /dev/tty.
-type framebuf struct {
-	width, height int
-	back, front   [][]liteCell
-
-	// Cursor state last emitted to the terminal -- the cursor's analogue of
-	// front. Without it flush can't distinguish "nothing changed at all" from
-	// "no cell changed but the cursor moved", so it would have to emit the
-	// hide/reposition/show framing on every call; at redraw rates that framing
-	// alone is a visible cursor blink. cursorSynced is false until the first
-	// flush and reset by resize/invalidate, so a frame that can't trust the
-	// terminal's cursor re-asserts it.
-	frontCX, frontCY   int
-	frontCursorVisible bool
-	cursorSynced       bool
-}
-
-func newFramebuf(w, h int) *framebuf {
-	f := &framebuf{}
-	f.resize(w, h)
-	return f
-}
-
-// resize (re)allocates the buffers to the given dimensions. front is filled
-// with a sentinel (mainc=-1) so the next flush emits every cell;
-// back is filled with blanks.
-func (f *framebuf) resize(w, h int) {
-	f.width, f.height = w, h
-	f.front = make([][]liteCell, h)
-	f.back = make([][]liteCell, h)
-	for y := range h {
-		f.front[y] = make([]liteCell, w)
-		f.back[y] = make([]liteCell, w)
-		for x := range w {
-			f.front[y][x] = liteCell{mainc: -1}
-			f.back[y][x] = liteCell{mainc: ' '}
-		}
-	}
-	f.cursorSynced = false
-}
-
-// invalidate marks every front cell -- and the cursor -- as unknown, so the
-// next flush re-emits the whole grid instead of a diff. Used by Sync to paint
-// over writes from another process that the diff can't know about.
-func (f *framebuf) invalidate() {
-	for y := 0; y < f.height; y++ {
-		for x := 0; x < f.width; x++ {
-			f.front[y][x] = liteCell{mainc: -1}
-		}
-	}
-	f.cursorSynced = false
-}
-
-// clear blanks the back buffer.
-func (f *framebuf) clear() {
-	for y := 0; y < f.height; y++ {
-		for x := 0; x < f.width; x++ {
-			f.back[y][x] = liteCell{mainc: ' '}
-		}
-	}
-}
-
-// set writes a cell into the back buffer, ignoring out-of-range coordinates.
-// The combining runes are copied: the caller may reuse its slice, and after a
-// flush the same cell is shared with front.
-func (f *framebuf) set(x, y int, c liteCell) {
-	if x < 0 || x >= f.width || y < 0 || y >= f.height {
-		return
-	}
-	if len(c.combc) > 0 {
-		c.combc = slices.Clone(c.combc)
-	}
-	f.back[y][x] = c
-}
-
-// bufPool reuses output buffers across Show/Sync calls. The hot path emits
-// a few KB on diff redraws and ~width*height*10 on full repaints; without
-// pooling each call paid 1-2 allocs (the backing array, plus the prelude
-// scratch when it escaped through io.Writer.Write).
-var bufPool = sync.Pool{
-	New: func() any { return new(bytes.Buffer) },
-}
-
-// flush returns the ANSI byte stream that updates the terminal from front to
-// back at yOrigin (0-indexed terminal row of framebuf row 0), and updates
-// front to match back.
-func (f *framebuf) flush(yOrigin, cx, cy int, cursorVisible bool) []byte {
-	var buf bytes.Buffer
-	f.flushTo(&buf, yOrigin, cx, cy, cursorVisible)
-	return buf.Bytes()
-}
-
-// Per-frame framing.
-//
-// ?2026h/l is DEC synchronized output (BSU/ESU): the terminal buffers
-// everything between them and presents it in one go. Without it a frame is
-// displayed as it arrives, so the cursor is visibly absent for as long as the
-// payload takes to land -- on a full repaint that is tens of KB, and at redraw
-// rates it reads as a blinking cursor. Terminals that don't implement mode
-// 2026 ignore the sequence, same as any other unknown private mode.
-//
-// ?25l hides the cursor for terminals without 2026; ?7l disables auto-wrap
-// (DECAWM) while drawing. Without ?7l, emitting a cell in the bottom-right
-// corner advances the cursor to a new line -- at the bottom of the terminal
-// that triggers a scroll, which moves our region under us and corrupts
-// subsequent renders. Both are restored before endFrame.
-const (
-	beginFrame = "\x1b[?2026h\x1b[?25l\x1b[?7l"
-	endFrame   = "\x1b[?2026l"
-)
-
-// width returns the columns the cell takes; 0 for one that has nothing to
-// show, like the sentinel (mainc -1).
-func (c liteCell) width() int { return grapheme.CellWidth(c.mainc, c.combc) }
-
-// spread returns the most columns the cell takes on a terminal that draws the
-// runes of a cluster one by one.
-func (c liteCell) spread() int {
-	n := runewidth.RuneWidth(c.mainc)
-	for _, r := range c.combc {
-		if r == '\ufe0f' {
-			n++ // asks for the emoji form of the rune before, which can be wider
-		}
-		n += runewidth.RuneWidth(r)
-	}
-	return n
-}
-
-func isWide(c liteCell) bool { return c.width() > 1 }
-
-// phantomIntact reports whether the second half of a wide back cell at x is
-// still what the terminal shows. A narrow write one column to the left blanks
-// the whole rune and leaves the phantom slot forgotten, so the main cell must
-// be re-emitted even though back and front agree on it. Narrow cells, and a
-// wide cell in the last column (which is drawn blank), have no phantom.
-func (f *framebuf) phantomIntact(x, y int, c liteCell) bool {
-	if !isWide(c) || x+1 >= f.width {
-		return true
-	}
-	return cellEqual(c, f.front[y][x+1])
-}
-
-// forgetWideAt marks the far half of a wide rune drawn at front (x, y) as
-// unknown. front stores the same cell in both halves, so a phantom slot looks
-// like a left half; forgetting one column past a phantom costs a spurious
-// re-emit of that cell and nothing else.
-func (f *framebuf) forgetWideAt(x, y int) {
-	if isWide(f.front[y][x]) && x+1 < f.width {
-		f.front[y][x+1] = liteCell{mainc: -1}
-	}
-}
-
-// cursorInSync reports whether the terminal's cursor already is where this
-// frame wants it. Position is only compared when the cursor is visible: while
-// hidden it can sit anywhere, since the next visible frame repositions it.
-func (f *framebuf) cursorInSync(cx, cy int, visible bool) bool {
-	if !f.cursorSynced || f.frontCursorVisible != visible {
-		return false
-	}
-	return !visible || (f.frontCX == cx && f.frontCY == cy)
-}
-
-// flushTo writes the front-to-back transform into buf. Production callers
-// (Show, Sync) pass a pooled buffer; tests call the simpler flush wrapper
-// when they want a fresh []byte. Writes nothing at all when the frame is a
-// no-op, so an idle screen is silent on the wire.
-//
-// Callers must invalidate the front buffer whenever yOrigin moves: both the
-// cell diff and the cursor-sync check assume the region has not shifted
-// underneath it. Screen.handleResize does both in one step.
-func (f *framebuf) flushTo(buf *bytes.Buffer, yOrigin, cx, cy int, cursorVisible bool) {
-	frameAt := buf.Len()
-	buf.WriteString(beginFrame)
-	bodyAt := buf.Len()
-
-	var prevStyle tcell.Style
-	var styleSet bool
-	// stack scratch for strconv.AppendInt: reused across every CUP emit
-	// to avoid the per-call allocs fmt.Fprintf makes once coordinates exceed
-	// Go's small-int interface cache (~255)
-	var scratch [20]byte
-	// Cursor positioning is 1-indexed and absolute. Add yOrigin to shift fb
-	// row 0 to the region's first terminal row.
-	moveTo := func(x, y int) {
-		buf.WriteString("\x1b[")
-		buf.Write(strconv.AppendInt(scratch[:0], int64(yOrigin+y+1), 10))
-		buf.WriteByte(';')
-		buf.Write(strconv.AppendInt(scratch[:0], int64(x+1), 10))
-		buf.WriteByte('H')
-	}
-
-	for y := 0; y < f.height; y++ {
-		for x := 0; x < f.width; x++ {
-			c := f.back[y][x]
-			if cellEqual(c, f.front[y][x]) && f.phantomIntact(x, y, c) {
-				// Wide cells leave a phantom slot; if main cell unchanged,
-				// the phantom doesn't need re-emission either.
-				if isWide(c) {
-					x++
-				}
-				continue
-			}
-
-			// Writing a cell destroys any wide rune it overlaps: terminals
-			// blank both halves when either is overwritten. Forget the other
-			// half in front so the diff re-emits it rather than trusting a
-			// glyph that is no longer on screen.
-			w := c.width()
-			f.forgetWideAt(x, y)
-			if w > 1 && x+1 < f.width {
-				f.forgetWideAt(x+1, y)
-			}
-
-			moveTo(x, y)
-
-			if !styleSet || c.style != prevStyle {
-				buf.WriteString("\x1b[m")
-				buf.WriteString(ansi.StyleToSGR(c.style))
-				prevStyle = c.style
-				styleSet = true
-			}
-
-			f.front[y][x] = c
-
-			// Control runes and zero-width runes (combining marks, zero-width
-			// space, joiners) are drawn blank. Emitted raw the former desync
-			// the terminal (a stray ESC starts an escape sequence, TAB/CR move
-			// the cursor) and the latter merge into the glyph to the left
-			// without filling their own column; either way the cell-grid model
-			// breaks. Content strings can carry them -- filenames from find, a
-			// trailing bare ESC in ansi input.
-			//
-			// A 2-column character in the last column has no room for its
-			// second half; terminals disagree on clip vs wrap vs shift, so it
-			// is drawn blank too (fzf does the same).
-			if w == 0 || w > 1 && x == f.width-1 {
-				buf.WriteByte(' ')
-				continue
-			}
-
-			// Terminals disagree on the width of a cluster. One that draws a
-			// 2-column cluster in one column leaves old content in the second,
-			// so blank both first.
-			if len(c.combc) > 0 && w > 1 {
-				buf.WriteString("  ")
-				moveTo(x, y)
-			}
-			buf.WriteRune(c.mainc)
-			for _, r := range c.combc {
-				if !unicode.IsControl(r) {
-					buf.WriteRune(r)
-				}
-			}
-			// A terminal that draws the runes of a cluster one by one paints
-			// over the cells to its right. Forget those, so they are drawn
-			// again on top.
-			if len(c.combc) > 0 {
-				for i := x + w; i < min(x+c.spread(), f.width); i++ {
-					f.forgetWideAt(i, y)
-					f.front[y][i] = liteCell{mainc: -1}
-				}
-			}
-
-			if w > 1 {
-				// Wide cell: mark phantom slot consumed.
-				f.front[y][x+1] = c
-				x++
-			}
-		}
-	}
-
-	if buf.Len() == bodyAt && f.cursorInSync(cx, cy, cursorVisible) {
-		// Nothing to say: no cell changed and the cursor already sits where
-		// this frame wants it. Emitting the framing regardless would toggle
-		// the cursor off and back on for no reason, which at redraw rates is
-		// exactly the blink we are trying to avoid.
-		buf.Truncate(frameAt)
-		return
-	}
-
-	buf.WriteString("\x1b[m\x1b[?7h") // restore auto-wrap
-	if cursorVisible {
-		moveTo(cx, cy)
-		buf.WriteString("\x1b[?25h")
-	}
-	buf.WriteString(endFrame)
-
-	f.frontCX, f.frontCY = cx, cy
-	f.frontCursorVisible = cursorVisible
-	f.cursorSynced = true
 }
 
 // Options configure construction of a Screen with custom IO and/or size
@@ -1370,7 +1063,7 @@ func (s *Screen) SetContent(x, y int, mainc rune, combc []rune, style tcell.Styl
 	if s.fb == nil {
 		return
 	}
-	s.fb.set(x, y, liteCell{mainc: mainc, combc: combc, style: style})
+	s.fb.set(x, y, mainc, combc, style)
 }
 
 // ShowCursor places the cursor at (x, y) on the next Show. Coordinates
@@ -1448,14 +1141,17 @@ func (s *Screen) Show() {
 	if s.fb == nil || s.done || s.suspended {
 		return
 	}
-	buf := bufPool.Get().(*bytes.Buffer)
+	s.flush()
+}
+
+func (s *Screen) flush() {
+	buf := bufPool.Get().(*[]byte)
 	defer bufPool.Put(buf)
-	buf.Reset()
-	s.fb.flushTo(buf, s.yOrigin, s.cursorX, s.cursorY, s.cursorShown())
+	*buf = s.fb.flushTo((*buf)[:0], s.yOrigin, s.cursorX, s.cursorY, s.cursorShown())
 	// A no-op frame emits nothing; skip the write rather than syscall with an
 	// empty slice. Consumers that redraw on a timer make this the common case.
-	if buf.Len() > 0 {
-		s.out.Write(buf.Bytes())
+	if len(*buf) > 0 {
+		s.out.Write(*buf)
 	}
 }
 
@@ -1475,26 +1171,7 @@ func (s *Screen) Sync() {
 	// Sentinel every front cell so flush's diff treats every back cell as
 	// changed and re-emits it.
 	s.fb.invalidate()
-	buf := bufPool.Get().(*bytes.Buffer)
-	defer bufPool.Put(buf)
-	buf.Reset()
-	// pre-size for worst-case full repaint (~10 bytes/cell); Grow is a no-op
-	// once the pooled buffer is already large enough
-	buf.Grow(s.fb.width*s.fb.height*10 + 64)
-	s.fb.flushTo(buf, s.yOrigin, s.cursorX, s.cursorY, s.cursorShown())
-	s.out.Write(buf.Bytes())
-}
-
-func cellEqual(a, b liteCell) bool {
-	if a.mainc != b.mainc || a.style != b.style || len(a.combc) != len(b.combc) {
-		return false
-	}
-	for i := range a.combc {
-		if a.combc[i] != b.combc[i] {
-			return false
-		}
-	}
-	return true
+	s.flush()
 }
 
 // ChannelEvents reads from /dev/tty in raw mode, parses keystrokes and

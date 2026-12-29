@@ -119,10 +119,12 @@ func TestScreen_SuspendRestoresAndResumeRepaints(t *testing.T) {
 
 	out.Reset()
 	s.Show()
-	got = out.String()
-	assert.ContainsString(t, got, "\x1b[20;1H\x1b[mx", "cell drawn before the suspend is repainted")
-	assert.ContainsString(t, got, "\x1b[20;2H", "cell drawn during the suspend is painted")
-	assert.That(t, strings.Count(got, "H") >= 80*5, "resume must repaint the whole grid, got %d cells", strings.Count(got, "H"))
+	term := newVT(80, 24, true).dirty()
+	term.apply(t, out.Bytes())
+	assert.Equal(t, term.text(19), "xy", "what was drawn before and during the suspend is painted")
+	for y := 20; y < 24; y++ {
+		assert.Equal(t, term.text(y), "", "resume repaints the whole grid")
+	}
 
 	s.Fini()
 	assert.That(t, *restoreCalled, "fini after resume restores raw mode")

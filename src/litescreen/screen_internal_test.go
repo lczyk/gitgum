@@ -328,23 +328,18 @@ func TestParseEscape_CSIArrow(t *testing.T) {
 	assert.Equal(t, ev.Key(), tcell.KeyUp)
 }
 
-func TestCellEqual(t *testing.T) {
-	a := liteCell{mainc: 'x', style: tcell.StyleDefault}
-	b := liteCell{mainc: 'x', style: tcell.StyleDefault}
-	assert.That(t, cellEqual(a, b), "identical cells equal")
-
-	b.mainc = 'y'
-	assert.That(t, !cellEqual(a, b), "different rune unequal")
-
-	b = liteCell{mainc: 'x', style: tcell.StyleDefault.Bold(true)}
-	assert.That(t, !cellEqual(a, b), "different style unequal")
-
-	a = liteCell{mainc: 'x', combc: []rune{0x301}}
-	b = liteCell{mainc: 'x', combc: []rune{0x301}}
-	assert.That(t, cellEqual(a, b), "matching combining marks equal")
-
-	b.combc = []rune{0x302}
-	assert.That(t, !cellEqual(a, b), "different combining marks unequal")
+func TestFramebuf_CellsCompare(t *testing.T) {
+	fb := newFramebuf(2, 1)
+	same := func(mainc rune, combc []rune, style tcell.Style) bool {
+		fb.set(0, 0, 'x', []rune{0x301}, tcell.StyleDefault)
+		fb.set(1, 0, mainc, combc, style)
+		return fb.back[0][0] == fb.back[0][1]
+	}
+	assert.That(t, same('x', []rune{0x301}, tcell.StyleDefault), "identical cells equal")
+	assert.That(t, !same('y', []rune{0x301}, tcell.StyleDefault), "different rune unequal")
+	assert.That(t, !same('x', []rune{0x301}, tcell.StyleDefault.Bold(true)), "different style unequal")
+	assert.That(t, !same('x', []rune{0x302}, tcell.StyleDefault), "different combining marks unequal")
+	assert.That(t, !same('x', nil, tcell.StyleDefault), "no combining marks unequal")
 }
 
 // --- framebuf tests --------------------------------------------------------
@@ -379,7 +374,7 @@ func TestFramebuf_SetContentEmitsCell(t *testing.T) {
 	fb := newFramebuf(5, 1)
 	_ = fb.flush(0, 0, 0, false) // sync front
 
-	fb.set(2, 0, liteCell{mainc: 'X'})
+	fb.set(2, 0, 'X', nil, tcell.StyleDefault)
 	out := string(fb.flush(0, 0, 0, false))
 	// Should reposition to row 1, col 3 (1-indexed) and emit 'X'.
 	assert.ContainsString(t, out, "\x1b[1;3H", "expected cursor move to (1,3); got %q", out)
@@ -389,26 +384,22 @@ func TestFramebuf_SetContentEmitsCell(t *testing.T) {
 func TestFramebuf_OutOfRangeIgnored(t *testing.T) {
 	fb := newFramebuf(3, 2)
 	// Should not panic.
-	fb.set(-1, 0, liteCell{mainc: 'X'})
-	fb.set(0, -1, liteCell{mainc: 'X'})
-	fb.set(99, 0, liteCell{mainc: 'X'})
-	fb.set(0, 99, liteCell{mainc: 'X'})
+	fb.set(-1, 0, 'X', nil, tcell.StyleDefault)
+	fb.set(0, -1, 'X', nil, tcell.StyleDefault)
+	fb.set(99, 0, 'X', nil, tcell.StyleDefault)
+	fb.set(0, 99, 'X', nil, tcell.StyleDefault)
 }
 
 func TestFramebuf_StyleTransition(t *testing.T) {
 	fb := newFramebuf(4, 1)
 	_ = fb.flush(0, 0, 0, false)
 
-	fb.set(0, 0, liteCell{mainc: 'A', style: tcell.StyleDefault.Bold(true)})
-	fb.set(1, 0, liteCell{mainc: 'B', style: tcell.StyleDefault.Bold(true)})
-	fb.set(2, 0, liteCell{mainc: 'C', style: tcell.StyleDefault}) // style change
+	fb.set(0, 0, 'A', nil, tcell.StyleDefault.Bold(true))
+	fb.set(1, 0, 'B', nil, tcell.StyleDefault.Bold(true))
+	fb.set(2, 0, 'C', nil, tcell.StyleDefault) // style change
 	out := string(fb.flush(0, 0, 0, false))
 
-	// Bold SGR appears (it's `\x1b[1m`).
-	assert.ContainsString(t, out, "\x1b[1m", "expected bold SGR; got %q", out)
-	// Style reset between bold and default appears at least twice (initial + change).
-	resets := strings.Count(out, "\x1b[m")
-	assert.That(t, resets >= 2, "expected ≥2 SGR resets, got %d in %q", resets, out)
+	assert.ContainsString(t, out, "\x1b[0;1mAB\x1b[mC", "each style is set once, and replaces the one before")
 }
 
 func TestFramebuf_WideRunePhantomSlot(t *testing.T) {
@@ -417,7 +408,7 @@ func TestFramebuf_WideRunePhantomSlot(t *testing.T) {
 	fb := newFramebuf(4, 1)
 	_ = fb.flush(0, 0, 0, false)
 
-	fb.set(0, 0, liteCell{mainc: '日'}) // width 2
+	fb.set(0, 0, '\u65e5', nil, tcell.StyleDefault) // width 2
 	out1 := string(fb.flush(0, 0, 0, false))
 	assert.That(t, strings.Contains(out1, "日"), "wide rune should be emitted")
 
@@ -440,7 +431,7 @@ func TestFramebuf_CursorVisibility(t *testing.T) {
 func TestFramebuf_Clear(t *testing.T) {
 	fb := newFramebuf(3, 1)
 	_ = fb.flush(0, 0, 0, false)
-	fb.set(0, 0, liteCell{mainc: 'X'})
+	fb.set(0, 0, 'X', nil, tcell.StyleDefault)
 	_ = fb.flush(0, 0, 0, false)
 
 	// After clear, the next flush should overwrite 'X' with a space.
@@ -453,16 +444,16 @@ func TestFramebuf_Clear(t *testing.T) {
 func TestFramebuf_Resize(t *testing.T) {
 	fb := newFramebuf(3, 2)
 	_ = fb.flush(0, 0, 0, false)
-	fb.set(0, 0, liteCell{mainc: 'X'})
+	fb.set(0, 0, 'X', nil, tcell.StyleDefault)
 	_ = fb.flush(0, 0, 0, false)
 
 	// resize wipes both buffers; next flush re-emits everything as blanks.
 	fb.resize(5, 1)
 	assert.Equal(t, fb.width, 5)
 	assert.Equal(t, fb.height, 1)
-	out := string(fb.flush(0, 0, 0, false))
-	// After resize, front is sentinel; back is blanks; flush emits 5 spaces.
-	assert.Equal(t, strings.Count(out, " "), 5)
+	term := newVT(5, 1, true).dirty()
+	term.apply(t, fb.flush(0, 0, 0, false))
+	assert.Equal(t, term.text(0), "")
 }
 
 // --- frame framing and the empty-frame short-circuit -----------------------
@@ -508,7 +499,7 @@ func TestFramebuf_CursorVisibilityToggleEmitsFrame(t *testing.T) {
 
 func TestFramebuf_InvalidateReemitsEverything(t *testing.T) {
 	fb := newFramebuf(3, 1)
-	fb.set(0, 0, liteCell{mainc: 'X'})
+	fb.set(0, 0, 'X', nil, tcell.StyleDefault)
 	_ = fb.flush(0, 1, 0, true)
 	// Steady state: nothing to emit.
 	assert.Equal(t, string(fb.flush(0, 1, 0, true)), "")
@@ -1065,7 +1056,7 @@ func TestFramebuf_FlushWithYOrigin(t *testing.T) {
 	fb := newFramebuf(3, 1)
 	_ = fb.flush(20, 0, 0, false) // sync front
 
-	fb.set(0, 0, liteCell{mainc: 'X'})
+	fb.set(0, 0, 'X', nil, tcell.StyleDefault)
 	out := string(fb.flush(20, 0, 0, false))
 	assert.ContainsString(t, out, "\x1b[21;1H", "expected cursor at row 21; got %q", out)
 }

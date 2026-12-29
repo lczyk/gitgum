@@ -42,7 +42,16 @@ func All(s string) iter.Seq2[string, int] {
 // Width returns the columns s takes.
 func Width(s string) int {
 	total := 0
-	for _, w := range All(s) {
+	// PERF: printable ascii is one column a byte. The last one before something
+	// else can be the start of a cluster.
+	for total < len(s) && isPrintableASCII(s[total]) {
+		total++
+	}
+	if total == len(s) {
+		return total
+	}
+	total = max(0, total-1)
+	for _, w := range All(s[total:]) {
 		total += w
 	}
 	return total
@@ -71,25 +80,32 @@ func Split(cluster string) (mainc rune, combc []rune) {
 // cut. A tail that doesn't fit is cut too, and it must not start with a mark
 // that would join the text before it.
 func Truncate(s string, w int, tail string) string {
-	if Width(s) <= w {
+	if len(s) <= w { // a column takes at least one byte
 		return s
 	}
 	if tail != "" {
 		tail = Truncate(tail, w, "")
 	}
 	room := w - Width(tail)
-	end := 0
+	total, end := 0, 0
 	for cluster, cw := range All(s) {
-		if cw > room {
-			break
+		total += cw
+		if total > w {
+			return s[:end] + tail
 		}
-		room -= cw
-		end += len(cluster)
+		if total <= room {
+			end += len(cluster)
+		}
 	}
-	return s[:end] + tail
+	return s
 }
 
+func isPrintableASCII(c byte) bool { return ' ' <= c && c <= '~' }
+
 func clusterWidth(cluster string) int {
+	if len(cluster) == 1 && isPrintableASCII(cluster[0]) {
+		return 1
+	}
 	r, size := utf8.DecodeRuneInString(cluster)
 	if size == len(cluster) {
 		return runewidth.RuneWidth(r)

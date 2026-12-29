@@ -110,9 +110,9 @@ func TestRegressionChannelEventsExitsOnWinchClose(t *testing.T) {
 // corrupted the terminal. tcell sanitises these; litescreen must too.
 func TestRegressionFlushSanitisesControlRunes(t *testing.T) {
 	fb := newFramebuf(4, 1)
-	fb.set(0, 0, liteCell{mainc: 0x1b})
-	fb.set(1, 0, liteCell{mainc: '\t'})
-	fb.set(2, 0, liteCell{mainc: 'a', combc: []rune{0x08}})
+	fb.set(0, 0, 0x1b, nil, tcell.StyleDefault)
+	fb.set(1, 0, '\t', nil, tcell.StyleDefault)
+	fb.set(2, 0, 'a', []rune{0x08}, tcell.StyleDefault)
 	got := string(fb.flush(0, 0, 0, false))
 
 	assert.That(t, !strings.Contains(got, "\t"), "raw TAB in output: %q", got)
@@ -133,12 +133,14 @@ func TestRegressionFlushSanitisesControlRunes(t *testing.T) {
 func TestRegressionWideRuneLastColumnBlanked(t *testing.T) {
 	fb := newFramebuf(4, 1)
 	wide := rune(0x3042) // hiragana 'a', 2 columns
-	fb.set(3, 0, liteCell{mainc: wide})
+	fb.set(3, 0, wide, nil, tcell.StyleDefault)
 	got := string(fb.flush(0, 0, 0, false))
 
 	assert.That(t, !strings.Contains(got, string(wide)),
 		"wide rune emitted in last column: %q", got)
-	assert.ContainsString(t, got, "\x1b[1;4H ", "last column blanked instead")
+	term := newVT(4, 1, true).dirty()
+	term.apply(t, []byte(got))
+	assert.Equal(t, term.text(0), "", "last column blanked instead")
 }
 
 // A failed Init must close the tty fds it opened. Regression: the raw-mode
@@ -164,16 +166,15 @@ func TestRegressionInitFailureClosesIO(t *testing.T) {
 func TestRegressionWideRuneShiftedRightReemitted(t *testing.T) {
 	wide := rune(0x65e5) // CJK 'day', 2 columns
 	fb := newFramebuf(6, 1)
-	_ = fb.flush(0, 0, 0, false)
+	term := newVT(6, 1, true)
 
-	fb.set(0, 0, liteCell{mainc: wide})
-	_ = fb.flush(0, 0, 0, false)
+	fb.set(0, 0, wide, nil, tcell.StyleDefault)
+	term.apply(t, fb.flush(0, 0, 0, false))
 
 	fb.clear()
-	fb.set(1, 0, liteCell{mainc: wide})
-	got := string(fb.flush(0, 0, 0, false))
-	assert.ContainsString(t, got, "\x1b[1;2H", "wide rune must be re-emitted at its new column; got %q", got)
-	assert.ContainsString(t, got, string(wide), "wide rune missing from the frame; got %q", got)
+	fb.set(1, 0, wide, nil, tcell.StyleDefault)
+	term.apply(t, fb.flush(0, 0, 0, false))
+	assert.Equal(t, term.text(0), " "+string(wide))
 }
 
 // Two adjacent wide runes shifting left lose the second one. Regression:
@@ -184,20 +185,18 @@ func TestRegressionWideRuneShiftedRightReemitted(t *testing.T) {
 func TestRegressionAdjacentWideRunesShiftedLeftReemitted(t *testing.T) {
 	wide := rune(0x65e5)
 	fb := newFramebuf(6, 1)
-	_ = fb.flush(0, 0, 0, false)
+	term := newVT(6, 1, true)
 
-	fb.set(0, 0, liteCell{mainc: 'a'})
-	fb.set(1, 0, liteCell{mainc: wide})
-	fb.set(3, 0, liteCell{mainc: wide})
-	_ = fb.flush(0, 0, 0, false)
+	fb.set(0, 0, 'a', nil, tcell.StyleDefault)
+	fb.set(1, 0, wide, nil, tcell.StyleDefault)
+	fb.set(3, 0, wide, nil, tcell.StyleDefault)
+	term.apply(t, fb.flush(0, 0, 0, false))
 
 	fb.clear()
-	fb.set(0, 0, liteCell{mainc: wide})
-	fb.set(2, 0, liteCell{mainc: wide})
-	got := string(fb.flush(0, 0, 0, false))
-	assert.ContainsString(t, got, "\x1b[1;1H", "first wide rune must be emitted at column 1; got %q", got)
-	assert.ContainsString(t, got, "\x1b[1;3H", "second wide rune must be emitted at column 3; got %q", got)
-	assert.Equal(t, strings.Count(got, string(wide)), 2)
+	fb.set(0, 0, wide, nil, tcell.StyleDefault)
+	fb.set(2, 0, wide, nil, tcell.StyleDefault)
+	term.apply(t, fb.flush(0, 0, 0, false))
+	assert.Equal(t, term.text(0), string(wide)+string(wide))
 }
 
 // SetContent must own its combining runes. Regression: the caller's slice was
@@ -207,11 +206,11 @@ func TestRegressionAdjacentWideRunesShiftedLeftReemitted(t *testing.T) {
 func TestRegressionCombiningRunesAreCopied(t *testing.T) {
 	fb := newFramebuf(4, 1)
 	comb := []rune{0x0301} // combining acute
-	fb.set(0, 0, liteCell{mainc: 'e', combc: comb})
+	fb.set(0, 0, 'e', comb, tcell.StyleDefault)
 	fb.flush(0, 0, 0, false)
 
 	comb[0] = 0x0308 // combining diaeresis, same buffer
-	fb.set(0, 0, liteCell{mainc: 'e', combc: comb})
+	fb.set(0, 0, 'e', comb, tcell.StyleDefault)
 	out := string(fb.flush(0, 0, 0, false))
 	assert.ContainsString(t, out, "e\u0308", "changed combining rune must be re-emitted, got %q", out)
 	assert.That(t, !strings.Contains(out, "\u0301"), "the old combining rune must not survive, got %q", out)
@@ -226,11 +225,13 @@ func TestRegressionCombiningRunesAreCopied(t *testing.T) {
 func TestRegressionZeroWidthMaincBlanked(t *testing.T) {
 	for _, zw := range []rune{0x0301, 0x200b, 0x200d} {
 		fb := newFramebuf(4, 1)
-		fb.set(0, 0, liteCell{mainc: 'a'})
-		fb.set(1, 0, liteCell{mainc: zw})
+		fb.set(0, 0, 'a', nil, tcell.StyleDefault)
+		fb.set(1, 0, zw, nil, tcell.StyleDefault)
 		out := string(fb.flush(0, 0, 0, false))
 		assert.That(t, !strings.Contains(out, string(zw)), "rune %U must not reach the terminal, got %q", zw, out)
-		assert.ContainsString(t, out, "\x1b[1;2H ", "its column is drawn blank, got %q", out)
+		term := newVT(4, 1, true).dirty()
+		term.apply(t, []byte(out))
+		assert.Equal(t, term.text(0), "a", "its column is drawn blank, got %q", out)
 	}
 }
 

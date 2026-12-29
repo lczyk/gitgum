@@ -117,6 +117,9 @@ func TestScreen_ShowAfterWinchRepaintsEverything(t *testing.T) {
 	s.mu.Lock()
 	got := out.String()
 	s.mu.Unlock()
-	assert.Equal(t, strings.Count(got, "\x1b[m"), 1+1, "one SGR reset per emitted cell plus the frame's own; got %q", got)
-	assert.Equal(t, strings.Count(got, "H"), 4*2, "every cell of a 4x2 grid gets a cursor move; got %q", got)
+	term := newVT(4, 24, true).dirty()
+	term.apply(t, []byte(got))
+	assert.Equal(t, term.text(21), "####", "nothing above the region is touched")
+	assert.Equal(t, term.text(22), "x")
+	assert.Equal(t, term.text(23), "")
 }
