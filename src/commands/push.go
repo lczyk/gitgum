@@ -79,7 +79,7 @@ func (p *PushCommand) Execute(args []string) error {
 			return fmt.Errorf("getting remote commit: %w", err)
 		}
 
-		localCommit, err := p.repo().GetCommitHash(currentBranch)
+		localCommit, err := p.repo().GetCommitHash(git.BranchRev(currentBranch))
 		if err != nil {
 			return fmt.Errorf("getting local commit: %w", err)
 		}
@@ -92,7 +92,7 @@ func (p *PushCommand) Execute(args []string) error {
 		// Does the remote hold commits we lack? If so a plain push is rejected
 		// as non-fast-forward; reconcileDiverged owns that case (offer a rebase
 		// when it's clean, error when it isn't).
-		remoteAhead, err := p.repo().IsBranchAheadOfRemote(remoteBranch, currentBranch)
+		remoteAhead, err := p.repo().IsBranchAheadOfRemote(remoteBranch, git.BranchRev(currentBranch))
 		if err != nil {
 			return fmt.Errorf("checking divergence: %w", err)
 		}
@@ -184,7 +184,7 @@ func (p *PushCommand) pushToRemote(selectedRemote, currentBranch string, ruledOu
 			return p.offerOtherRemotes(currentBranch, slices.Concat(ruledOut, []string{selectedRemote}), nil)
 		}
 
-		if err := p.repo().RunWriteStream("push", "-u", selectedRemote, currentBranch); err != nil {
+		if err := p.repo().RunWriteStream("push", "-u", selectedRemote, git.BranchRev(currentBranch)); err != nil {
 			return fmt.Errorf("failed to push: %w", err)
 		}
 		fmt.Fprintf(p.out(), "Created and set tracking reference for '%s' to '%s'.\n",
@@ -192,7 +192,7 @@ func (p *PushCommand) pushToRemote(selectedRemote, currentBranch string, ruledOu
 		return nil
 	}
 
-	localCommit, err := p.repo().GetCommitHash(currentBranch)
+	localCommit, err := p.repo().GetCommitHash(git.BranchRev(currentBranch))
 	if err != nil {
 		return fmt.Errorf("getting local commit: %w", err)
 	}
@@ -218,7 +218,7 @@ func (p *PushCommand) pushToRemote(selectedRemote, currentBranch string, ruledOu
 		return p.offerOtherRemotes(currentBranch, slices.Concat(ruledOut, []string{selectedRemote}), nil)
 	}
 
-	if err := p.repo().RunWriteStream("push", "-u", selectedRemote, currentBranch); err != nil {
+	if err := p.repo().RunWriteStream("push", "-u", selectedRemote, git.BranchRev(currentBranch)); err != nil {
 		return fmt.Errorf("failed to push: %w", err)
 	}
 	fmt.Fprintf(p.out(), "Pushed to remote branch '%s' and updated upstream to it.\n", expectedRemoteBranchName)
@@ -299,7 +299,7 @@ func (p *PushCommand) offerRecreate(currentBranch, remote, branch string) error 
 	if !confirmed {
 		return p.offerOtherRemotes(currentBranch, []string{remote}, nil)
 	}
-	if err := p.repo().RunWriteStream("push", "-u", remote, currentBranch); err != nil {
+	if err := p.repo().RunWriteStream("push", "-u", remote, git.BranchRev(currentBranch)); err != nil {
 		return fmt.Errorf("failed to push: %w", err)
 	}
 	fmt.Fprintf(p.out(), "Recreated remote branch '%s'.\n", upstream)
@@ -326,7 +326,7 @@ func (p *PushCommand) offerRecreate(currentBranch, remote, branch string) error 
 // the caller returns whatever this returns.
 func (p *PushCommand) reconcileDiverged(currentBranch, upstream, remoteTip string) error {
 	upstreamRemote, _, _ := strings.Cut(upstream, "/")
-	localAhead, err := p.repo().IsBranchAheadOfRemote(currentBranch, remoteTip)
+	localAhead, err := p.repo().IsBranchAheadOfRemote(git.BranchRev(currentBranch), remoteTip)
 	if err != nil {
 		return fmt.Errorf("checking divergence: %w", err)
 	}
@@ -353,7 +353,7 @@ func (p *PushCommand) reconcileDiverged(currentBranch, upstream, remoteTip strin
 			return intr.or(err)
 		}
 		defer cleanup()
-		before, err := p.repo().GetCommitHash(currentBranch)
+		before, err := p.repo().GetCommitHash(git.BranchRev(currentBranch))
 		if err != nil {
 			return fmt.Errorf("getting local commit: %w", err)
 		}
@@ -370,7 +370,7 @@ func (p *PushCommand) reconcileDiverged(currentBranch, upstream, remoteTip strin
 	// Genuine divergence. Only offer the rebase if it would apply cleanly --
 	// checked in memory (no working-tree / index / HEAD changes) so a would-be
 	// conflict never leaves the repo mid-rebase.
-	conflict, err := p.repo().WouldRebaseConflict(remoteTip, currentBranch)
+	conflict, err := p.repo().WouldRebaseConflict(remoteTip, git.BranchRev(currentBranch))
 	if err != nil {
 		return p.offerOtherRemotes(currentBranch, []string{upstreamRemote}, fmt.Errorf(
 			"remote '%s' has diverged from '%s'; could not check whether a rebase applies cleanly (%w). "+
@@ -405,7 +405,7 @@ func (p *PushCommand) reconcileDiverged(currentBranch, upstream, remoteTip strin
 	// branch back where it was.
 	defer cleanup()
 
-	before, err := p.repo().GetCommitHash(currentBranch)
+	before, err := p.repo().GetCommitHash(git.BranchRev(currentBranch))
 	if err != nil {
 		return fmt.Errorf("getting local commit: %w", err)
 	}
@@ -459,7 +459,7 @@ func (p *PushCommand) restoreFailedMerge(currentBranch, before string, mergeErr 
 // branch diverged from it all over again.
 func (p *PushCommand) undoRebase(currentBranch, upstream, before, remoteTip string, pushErr error) error {
 	pushErr = fmt.Errorf("failed to push: %w", pushErr)
-	pushed, err := p.repo().GetCommitHash(currentBranch)
+	pushed, err := p.repo().GetCommitHash(git.BranchRev(currentBranch))
 	if err != nil {
 		return pushErr
 	}

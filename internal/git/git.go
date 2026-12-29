@@ -176,7 +176,7 @@ func (b LocalBranch) NamesakeRemote() string {
 // ("[ahead 1, behind 2]") and so cannot be split on those. The subject goes
 // last, being the only field whose content git does not constrain.
 const localBranchFormat = "--format=" +
-	"%(HEAD)%09%(refname:short)%09%(objectname:short)%09" +
+	"%(HEAD)%09%(refname:lstrip=2)%09%(objectname:short)%09" +
 	"%(upstream:short)%09%(upstream:remotename)%09%(upstream:track)%09%(worktreepath)%09%(contents:subject)"
 
 // LocalBranches lists every local branch and what is known about it, in one
@@ -496,10 +496,11 @@ func (r Repo) Unborn() (bool, error) {
 	return err == nil && tip == "", err
 }
 
-// GetCurrentBranch returns the name of the current branch.
+// GetCurrentBranch returns the name of the current branch, or "HEAD" if HEAD is
+// detached. Not --abbrev-ref, which returns heads/<name> if a tag has that name.
 func (r Repo) GetCurrentBranch() (string, error) {
-	stdout, _, err := r.run("rev-parse", "--abbrev-ref", "HEAD")
-	return stdout, err
+	stdout, _, err := r.run("rev-parse", "--symbolic-full-name", "HEAD")
+	return strings.TrimPrefix(stdout, "refs/heads/"), err
 }
 
 // GetCurrentBranchUpstream returns the upstream tracking branch for the current branch.

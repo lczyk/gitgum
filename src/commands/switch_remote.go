@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/lczyk/gitgum/internal/git"
 	"github.com/lczyk/gitgum/internal/ui"
 )
 
@@ -51,7 +52,7 @@ func (s *SwitchCommand) planRemoteSelection(remote, branch string) (func() error
 	if !s.repo().RefExists(upstream) {
 		return nil, fmt.Errorf("no remote-tracking ref '%s' after fetching '%s'", upstream, remote)
 	}
-	ahead, behind, err := s.repo().AheadBehind(branch, upstream)
+	ahead, behind, err := s.repo().AheadBehind(git.BranchRev(branch), upstream)
 	if err != nil {
 		return nil, fmt.Errorf("checking divergence: %w", err)
 	}

@@ -2,6 +2,8 @@ package commands
 
 import (
 	"fmt"
+
+	"github.com/lczyk/gitgum/internal/git"
 )
 
 type EmptyCommand struct {
@@ -30,7 +32,7 @@ func (e *EmptyCommand) Execute(args []string) error {
 	}
 
 	if hasUpstream {
-		ahead, err := r.IsBranchAheadOfRemote(currentBranch, upstream)
+		ahead, err := r.IsBranchAheadOfRemote(git.BranchRev(currentBranch), upstream)
 		if err != nil {
 			return fmt.Errorf("checking if branch is ahead of remote: %w", err)
 		}

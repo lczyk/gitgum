@@ -1317,3 +1317,51 @@ func TestPushCommand_Behind_FailedMergeRestoresTree(t *testing.T) {
 	assert.Equal(t, strings.TrimSpace(temp_repo.RunGit(t, dir, "rev-parse", branch)), before)
 	assert.Equal(t, strings.TrimSpace(temp_repo.RunGit(t, dir, "status", "--porcelain")), "")
 }
+
+// REGRESSION: with a tag of the same name, git calls the branch heads/feat, and so did
+// gg, which then found no upstream, no remote branch and nothing to delete.
+func TestBranchWithATagsName(t *testing.T) {
+	t.Parallel()
+	dir, _ := temp_repo.NewRepoWithRemote(t)
+	repo := git.Repo{Dir: dir}
+	temp_repo.RunGit(t, dir, "tag", "feat")
+	temp_repo.RunGit(t, dir, "checkout", "-q", "-b", "feat")
+	temp_repo.CreateCommit(t, dir, "f.txt", "f\n", "feat: more")
+
+	branch, err := repo.GetCurrentBranch()
+	require.NoError(t, err)
+	assert.Equal(t, branch, "feat")
+
+	push := func() string {
+		var out strings.Builder
+		cmd := &PushCommand{cmdIO: cmdIO{Out: &out, Err: &strings.Builder{}, UI: &stubSelector{confirmAnswers: []bool{true, true}, selectAnswers: []string{"origin"}}, Repo: repo}}
+		require.NoError(t, cmd.Execute(nil), "%s", &out)
+		return out.String()
+	}
+	assert.ContainsString(t, push(), "'origin/feat'")
+	assert.Equal(t, gitLine(t, dir, "rev-parse", "refs/remotes/origin/feat"), gitLine(t, dir, "rev-parse", "refs/heads/feat"))
+
+	temp_repo.CreateCommit(t, dir, "f.txt", "ff\n", "feat: even more")
+	push()
+	assert.Equal(t, gitLine(t, dir, "rev-parse", "refs/remotes/origin/feat"), gitLine(t, dir, "rev-parse", "refs/heads/feat"))
+
+	// a branch cut from it starts at the branch, not at the tag
+	cut := &BranchCommand{cmdIO: cmdIO{Out: &strings.Builder{}, Err: &strings.Builder{}, UI: &stubSelector{
+		selectAnswers: []string{"local/remote: origin/feat" + currentBranchMarker}, promptAnswers: []string{"tracked"}}, Repo: repo}}
+	require.NoError(t, cut.Execute(nil))
+	temp_repo.RunGit(t, dir, "checkout", "-q", "main")
+	temp_repo.RunGit(t, dir, "branch", "-q", "--unset-upstream", "feat")
+	cut.UI = &stubSelector{selectAnswers: []string{"local: feat"}, promptAnswers: []string{"child"}}
+	require.NoError(t, cut.Execute(nil))
+	temp_repo.RunGit(t, dir, "branch", "-q", "--set-upstream-to=origin/feat", "feat")
+	assert.Equal(t, gitLine(t, dir, "rev-parse", "refs/heads/tracked"), gitLine(t, dir, "rev-parse", "refs/heads/feat"))
+	assert.Equal(t, gitLine(t, dir, "rev-parse", "refs/heads/child"), gitLine(t, dir, "rev-parse", "refs/heads/feat"))
+
+	assert.That(t, repo.BranchMerged("feat"), "feat is merged into child")
+	require.NoError(t, deleteBranch(dir, "feat", true))
+	assert.That(t, !repo.BranchExists("feat"), "deleted")
+	assert.Equal(t, gitLine(t, dir, "tag", "--list"), "feat")
+	_, onRemote, err := repo.RemoteBranchTip("origin", "feat")
+	require.NoError(t, err)
+	assert.That(t, !onRemote, "deleted on the remote")
+}

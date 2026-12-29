@@ -76,15 +76,15 @@ func containingRefs(r git.Repo, head string, locals []git.LocalBranch) []headRef
 		// for-each-ref rather than `branch --contains`: the latter also lists
 		// the "(HEAD detached at abc1234)" pseudo-entry, which is not a branch.
 		func() error {
-			heads = gitLines(r, "for-each-ref", "--contains", head, "--format=%(refname:short)", "refs/heads")
+			heads = gitLines(r, "for-each-ref", "--contains", head, "--format=%(refname:lstrip=2)", "refs/heads")
 			return nil
 		},
 		func() error {
-			remotes = gitLines(r, "for-each-ref", "--contains", head, "--format=%(refname:short)", "refs/remotes")
+			remotes = gitLines(r, "for-each-ref", "--contains", head, "--format=%(refname:lstrip=2)", "refs/remotes")
 			return nil
 		},
 		func() error {
-			tags = gitLines(r, "for-each-ref", "--contains", head, "--format=%(refname:short)", "refs/tags")
+			tags = gitLines(r, "for-each-ref", "--contains", head, "--format=%(refname:lstrip=2)", "refs/tags")
 			return nil
 		},
 	)

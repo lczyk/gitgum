@@ -211,6 +211,8 @@ func TestBranchCommand_RemoteStartPointIsFetchedFirst(t *testing.T) {
 	temp_repo.RunGit(t, other, "config", "core.hooksPath", ".git/hooks")
 	temp_repo.CreateCommit(t, other, "new.txt", "new", "feat: land upstream")
 	temp_repo.RunGit(t, other, "push", "origin", "main")
+	// a tag of that name must not be fetched in its place
+	temp_repo.RunGit(t, other, "push", "origin", "HEAD~1:refs/tags/main")
 	upstreamTip := strings.TrimSpace(temp_repo.RunGit(t, other, "rev-parse", "HEAD"))
 
 	var buf strings.Builder

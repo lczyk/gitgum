@@ -51,7 +51,7 @@ func (r Repo) checkoutNewBranch(branch, startPoint string, noTrack bool) error {
 // force-delete prompt can be raised alongside the other questions, rather than
 // after an attempt that has to fail before it becomes informative.
 func (r Repo) BranchMerged(branch string) bool {
-	stdout, _, err := r.run("branch", "--merged", "HEAD", "--format=%(refname:short)")
+	stdout, _, err := r.run("branch", "--merged", "HEAD", "--format=%(refname:lstrip=2)")
 	if err != nil {
 		return false // unknown counts as unmerged: the cost is one extra prompt
 	}

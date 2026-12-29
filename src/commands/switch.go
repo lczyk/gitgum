@@ -103,7 +103,7 @@ func (s *SwitchCommand) createStep(branch, remote string) landingStep {
 			return nil
 		},
 		undo: func(cause error) error {
-			tip, err := s.repo().GetCommitHash(branch)
+			tip, err := s.repo().GetCommitHash(git.BranchRev(branch))
 			if err != nil {
 				return cause
 			}

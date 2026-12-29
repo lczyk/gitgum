@@ -84,7 +84,7 @@ func (b *BranchCommand) Execute(args []string) error {
 	// failure doesn't waste the user's typing.
 	if sp.remote != "" {
 		fmt.Fprintf(b.out(), "Fetching '%s/%s'...\n", sp.remote, sp.branch)
-		if err := r.Fetch(sp.remote, sp.branch); err != nil {
+		if err := r.Fetch(sp.remote, git.BranchRev(sp.branch)); err != nil {
 			return fmt.Errorf("fetching '%s/%s': %w", sp.remote, sp.branch, err)
 		}
 	}
@@ -114,7 +114,11 @@ func (b *BranchCommand) Execute(args []string) error {
 	if sp.remote != "" {
 		create = r.CheckoutNewBranchNoTrack
 	}
-	if err := create(name, sp.ref); err != nil {
+	start := sp.ref
+	if picked.kind == localBranch {
+		start = git.BranchRev(sp.ref)
+	}
+	if err := create(name, start); err != nil {
 		return intr.or(fmt.Errorf("creating '%s': %w", localRef(name), err))
 	}
 
