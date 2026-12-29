@@ -26,3 +26,18 @@ func TestSplitTrimmedLines(t *testing.T) {
 		})
 	}
 }
+
+func TestPrintable(t *testing.T) {
+	for in, want := range map[string]string{
+		"feat: plain":                      "feat: plain",
+		"\u65e5\u672c \u00e9":              "\u65e5\u672c \u00e9",
+		"a\tb":                             "a b",
+		"\x1b]52;c;ZXZpbA==\a and \x1b[2J": `\x1b]52;c;ZXZpbA==\x07 and \x1b[2J`,
+		"over\rwritten\x7f":                `over\x0dwritten\x7f`,
+		"c1 \u009b2J":                      `c1 \x9b2J`,
+		"not utf-8 \x9b2J":                 `not utf-8 \x9b2J`,
+	} {
+		assert.Equal(t, strutil.Printable(in), want)
+	}
+	assert.Equal(t, strutil.Printable("\ufffd \xef\xbf"), "\ufffd "+`\xef\xbf`)
+}

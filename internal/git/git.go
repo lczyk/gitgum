@@ -216,7 +216,7 @@ func (r Repo) LocalBranches() ([]LocalBranch, error) {
 			UpstreamRemote: upstreamRemote,
 			Track:          track,
 			Hash:           hash,
-			Subject:        subject,
+			Subject:        strutil.Printable(subject),
 			WorktreePath:   worktree,
 			Head:           head == "*",
 			Gone:           track == "[gone]",
@@ -443,7 +443,7 @@ func (r Repo) Subjects(shas []string) (map[string]string, error) {
 		if !ok {
 			continue
 		}
-		out[sha] = subject
+		out[sha] = strutil.Printable(subject)
 	}
 	return out, nil
 }

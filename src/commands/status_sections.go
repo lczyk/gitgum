@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/lczyk/gitgum/internal/git"
+	"github.com/lczyk/gitgum/internal/strutil"
 	"github.com/lczyk/gitgum/src/filetree"
 )
 
@@ -121,6 +122,7 @@ func (s *StatusCommand) renderBranches(out io.Writer, header func()) error {
 	if !anyHead(locals) {
 		if out, _, err := s.repo().Run("log", "-1", "--format=%h%x09%s", "HEAD"); err == nil {
 			detachedAt, detachedSubject, _ = strings.Cut(strings.TrimSpace(out), "\t")
+			detachedSubject = strutil.Printable(detachedSubject)
 		}
 	}
 	header()

@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/lczyk/gitgum/internal/strutil"
 )
 
 // Names of an in-progress operation. Keep the detection order in step with
@@ -182,7 +184,7 @@ func mailboxSubject(dir string, next int) string {
 	text := readFile(filepath.Join(dir, fmt.Sprintf("%04d", next)))
 	for line := range strings.SplitSeq(text, "\n") {
 		if subject, ok := strings.CutPrefix(line, "Subject: "); ok {
-			return strings.TrimSpace(subject)
+			return strutil.Printable(strings.TrimSpace(subject))
 		}
 	}
 	return ""
@@ -373,7 +375,7 @@ func parseTodoLine(line string) (OpCommand, bool) {
 		cmd.Hash = fields[hashAt]
 		rest = fields[hashAt+1:]
 	}
-	cmd.Subject = strings.TrimSpace(strings.TrimPrefix(strings.Join(rest, " "), "#"))
+	cmd.Subject = strutil.Printable(strings.TrimSpace(strings.TrimPrefix(strings.Join(rest, " "), "#")))
 	return cmd, true
 }
 
@@ -403,7 +405,7 @@ func firstLine(s string) string {
 	for line := range strings.SplitSeq(s, "\n") {
 		line = strings.TrimSpace(line)
 		if line != "" && !strings.HasPrefix(line, "#") {
-			return line
+			return strutil.Printable(line)
 		}
 	}
 	return ""

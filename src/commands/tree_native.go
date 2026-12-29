@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/lczyk/gitgum/internal/strutil"
 	"github.com/lczyk/gitgum/src/graph"
 )
 
@@ -175,7 +176,7 @@ func parseNativeCommits(raw string, useColor bool) []graph.Node {
 		}
 		nodes = append(nodes, graph.Node{
 			ID:      topo[0],
-			Label:   formatLabel(seg[2], decos, seg[4], useColor),
+			Label:   formatLabel(seg[2], decos, strutil.Printable(seg[4]), useColor),
 			Parents: topo[1:],
 			Epoch:   epoch,
 			Float:   hasHead(decos),
