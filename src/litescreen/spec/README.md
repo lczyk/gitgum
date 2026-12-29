@@ -54,6 +54,8 @@ reader and signal activity can interleave with their lock sections.
 - raw-mode failure coverage records actual failed calls. merely being
   uninitialised or suspended is insufficient: the original assertions still
   passed when both raw-mode calls were forced to succeed.
+- SIGINT and SIGQUIT while suspended change nothing in the screen, so they
+  are not modelled. the Signal action stands for SIGTERM there.
 - signal_seen records a caught signal only. a signal with no registered
   handler terminates the modelled process. SignalThenFini proves cleanup
   after a caught signal whose external handler keeps the process alive;

@@ -105,9 +105,13 @@ func realHooks(in *os.File, out *os.File) hooks {
 		closeIO:     func() { in.Close(); out.Close() },
 		notifyWinch: func(ch chan<- os.Signal) { signal.Notify(ch, syscall.SIGWINCH) },
 		notifySig: func(ch chan<- os.Signal) {
-			// SIGHUP is left alone: catching it would undo an ignore set up
-			// by nohup, and there is no terminal left to restore anyway.
-			signal.Notify(ch, syscall.SIGINT, syscall.SIGTERM, syscall.SIGQUIT)
+			// SIGHUP is left alone, as there is no terminal left to restore.
+			// Catching an ignored signal would undo the ignore.
+			for _, sig := range []os.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGQUIT} {
+				if !signal.Ignored(sig) {
+					signal.Notify(ch, sig)
+				}
+			}
 		},
 		stopSignal:  signal.Stop,
 		raiseSignal: func(sig os.Signal) { syscall.Kill(syscall.Getpid(), sig.(syscall.Signal)) },
@@ -234,7 +238,16 @@ func (i *fdInput) setup() error {
 		return err
 	}
 	var p [2]int
-	if err := unix.Pipe(p[:]); err != nil {
+	// The lock keeps a fork from landing before the flags are set; darwin has
+	// no pipe2 to do both at once.
+	syscall.ForkLock.RLock()
+	err := unix.Pipe(p[:])
+	if err == nil {
+		unix.CloseOnExec(p[0])
+		unix.CloseOnExec(p[1])
+	}
+	syscall.ForkLock.RUnlock()
+	if err != nil {
 		return err
 	}
 	i.mu.Lock()
@@ -1034,13 +1047,23 @@ func initSequence(height, termW, termH, cursorRow, cursorCol int) (out []byte, y
 // The channel is passed by value (not read off s.sigCh) so this goroutine
 // never reads the field.
 func (s *Screen) signalLoop(ch chan os.Signal) {
-	sig, ok := <-ch
-	if !ok {
+	for sig := range ch {
+		if (sig == syscall.SIGINT || sig == syscall.SIGQUIT) && s.isSuspended() {
+			// Typed at the child that has the terminal, but sent to the whole
+			// foreground process group.
+			continue
+		}
+		s.cleanup()
+		s.stopSignal(ch)
+		s.raiseSignal(sig)
 		return
 	}
-	s.cleanup()
-	s.stopSignal(ch)
-	s.raiseSignal(sig)
+}
+
+func (s *Screen) isSuspended() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.suspended
 }
 
 // cleanup restores the terminal to its pre-Init state. Idempotent: safe to
@@ -1118,6 +1141,10 @@ func (s *Screen) takeOver(termW, termH, cursorRow, cursorCol int) {
 // so a child process (an editor, a pager) can use the terminal, or the
 // process can stop itself with SIGTSTP. Drawing calls are dropped until
 // Resume. Errors when the screen is not running or already suspended.
+//
+// SIGINT and SIGQUIT do nothing to the screen or the process while suspended,
+// so a ctrl-c typed at the child ends only the child. A handler of your own
+// still gets them.
 //
 // The whole call runs under mu, including the wait for the reader: cleanup
 // takes the suspended flag to mean the terminal is already handed back, so

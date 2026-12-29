@@ -3,13 +3,16 @@ package litescreen
 import (
 	"errors"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/gdamore/tcell/v2"
 	"github.com/lczyk/assert"
 	"github.com/lczyk/assert/require"
+	"golang.org/x/sys/unix"
 )
 
 // An inline picker anchored at the terminal's top row resolves to yOrigin 0,
@@ -326,5 +329,89 @@ func TestFini_ReturnsToPartialLine(t *testing.T) {
 		}
 		s.Fini()
 		assert.Equal(t, strings.HasSuffix(out.String(), "\x1b[6;5H"), !resize)
+	}
+}
+
+// Ctrl-C and Ctrl-\ typed at a child reach the whole foreground process group,
+// but while suspended they are meant for the child. Regression: the screen
+// re-raised them, which ended the program along with its editor or pager.
+func TestRegressionKeyboardSignalsWhileSuspended(t *testing.T) {
+	for _, sig := range []os.Signal{syscall.SIGINT, syscall.SIGQUIT} {
+		t.Run(sig.String(), func(t *testing.T) {
+			s, _, _ := newTestScreen(5, 80, 24, strings.NewReader(""))
+			s.input = &gatedInput{}
+			raised := make(chan os.Signal, 1)
+			s.raiseSignal = func(sig os.Signal) { raised <- sig }
+			require.NoError(t, s.Init())
+			defer s.Fini()
+			require.NoError(t, s.Suspend())
+
+			s.sigCh <- sig
+			select {
+			case <-raised:
+				t.Fatal("re-raised while suspended")
+			case <-time.After(50 * time.Millisecond):
+			}
+
+			// The screen is still good, and still watching for signals.
+			require.NoError(t, s.Resume())
+			s.sigCh <- sig
+			select {
+			case got := <-raised:
+				assert.Equal(t, got, sig)
+			case <-time.After(2 * time.Second):
+				t.Fatal("signal after Resume was never re-raised")
+			}
+		})
+	}
+}
+
+// A signal the process was started with ignored stays ignored, as for a
+// background job in a script. Regression: listening for it switched it back on.
+func TestRegressionIgnoredSignalsStayIgnored(t *testing.T) {
+	devnull, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
+	require.NoError(t, err)
+	defer devnull.Close()
+	h := realHooks(devnull, devnull)
+	all := []os.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGQUIT}
+	defer func() {
+		// signal.Reset would leave them reported as ignored
+		undo := make(chan os.Signal, 1)
+		signal.Notify(undo, all...)
+		signal.Stop(undo)
+	}()
+
+	signal.Ignore(syscall.SIGQUIT)
+	ch := make(chan os.Signal, 1)
+	h.notifySig(ch)
+	assert.That(t, signal.Ignored(syscall.SIGQUIT), "SIGQUIT is no longer ignored")
+	h.raiseSignal(syscall.SIGTERM)
+	select {
+	case sig := <-ch:
+		assert.Equal(t, sig, os.Signal(syscall.SIGTERM))
+	case <-time.After(2 * time.Second):
+		t.Fatal("a signal that isn't ignored must still arrive")
+	}
+	h.stopSignal(ch)
+
+	// signal.Notify takes an empty list to mean every signal.
+	signal.Ignore(all...)
+	h.notifySig(ch)
+	defer h.stopSignal(ch)
+	h.raiseSignal(syscall.SIGWINCH)
+	select {
+	case sig := <-ch:
+		t.Fatalf("got %v with every signal of ours ignored", sig)
+	case <-time.After(50 * time.Millisecond):
+	}
+}
+
+// Regression: a child process inherited both ends of the wake pipe.
+func TestRegressionWakePipeNotInherited(t *testing.T) {
+	in, _ := pipeInput(t)
+	for _, fd := range []int{in.wakeR, in.wakeW} {
+		flags, err := unix.FcntlInt(uintptr(fd), unix.F_GETFD, 0)
+		require.NoError(t, err)
+		assert.That(t, flags&unix.FD_CLOEXEC != 0, "fd %d is not close-on-exec", fd)
 	}
 }
