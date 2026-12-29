@@ -56,6 +56,19 @@ func TestAll(t *testing.T) {
 	}
 }
 
+// Regression: ranging over the sequence used it up.
+func TestRegressionAll_RangesTwice(t *testing.T) {
+	seq := grapheme.All("abc")
+	for range seq {
+		break
+	}
+	n := 0
+	for range seq {
+		n++
+	}
+	assert.Equal(t, n, 3)
+}
+
 func TestAll_StopsWhenAsked(t *testing.T) {
 	for _, s := range []string{"abc", flag + flag} {
 		n := 0

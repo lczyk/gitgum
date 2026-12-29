@@ -2,7 +2,7 @@ package fuzzyfinder
 
 import "github.com/gdamore/tcell/v2"
 
-// mouseScreen is the optional half of a Screen that can report the mouse.
+// mouseScreen is what a Screen needs on top for the mouse.
 // tcell.Screen and litescreen.Screen both have it.
 type mouseScreen interface {
 	EnableMouse(...tcell.MouseFlags)

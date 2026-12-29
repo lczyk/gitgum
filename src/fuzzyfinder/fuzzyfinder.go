@@ -76,8 +76,8 @@ type state struct {
 	loading bool
 	spin    int
 	// clickArmed is set by a left press on the cursor's item and cleared by the
-	// next mouse event. A release only picks when clickID, the item that was
-	// pressed, is still on that row.
+	// next mouse event. A release only picks when it is on the cursor's item too
+	// and that is still clickID, the one that was pressed.
 	clickArmed bool
 	clickID    ID
 
@@ -110,7 +110,8 @@ type Screen interface {
 	// both provide this; tcell.SimulationScreen inherits it via embedding
 	// in TerminalMock.
 	Sync()
-	// ChannelEvents sends events to ch until Fini. The picker passes a nil quit.
+	// ChannelEvents sends events to ch. The picker passes a nil quit, so Fini has
+	// to end it, even when nothing receives from ch any more.
 	ChannelEvents(ch chan<- tcell.Event, quit <-chan struct{})
 }
 
@@ -712,8 +713,6 @@ func (f *finder) setCluster(x, y int, cluster string, style tcell.Style) {
 	f.term.SetContent(x, y, mainc, combc, style)
 }
 
-// firstClusterLen returns how many runes the first grapheme cluster of input
-// has, 0 when it is empty.
 func firstClusterLen(input []rune) int {
 	for cluster := range grapheme.All(string(input)) {
 		return utf8.RuneCountInString(cluster)
@@ -729,7 +728,8 @@ func lastClusterLen(input []rune) int {
 	return n
 }
 
-// clusterEnd returns the end of the cluster that the rune before x is in.
+// clusterEnd returns the first end of a cluster at or after x. An edit at x can
+// join the text on both sides into one cluster, which leaves x inside it.
 func clusterEnd(input []rune, x int) int {
 	end := 0
 	for cluster := range grapheme.All(string(input)) {
@@ -864,9 +864,11 @@ func (f *finder) readKey(ctx context.Context) error {
 			x := f.state.x
 			f.state.x -= lastClusterLen(f.state.input[:x])
 			f.state.input = append(f.state.input[:f.state.x], f.state.input[x:]...)
+			f.state.x = clusterEnd(f.state.input, f.state.x)
 		case tcell.KeyDelete:
 			x := f.state.x
 			f.state.input = append(f.state.input[:x], f.state.input[x+firstClusterLen(f.state.input[x:]):]...)
+			f.state.x = clusterEnd(f.state.input, x)
 		case tcell.KeyEnter:
 			f.filterLocked()
 			return errEntered
@@ -885,17 +887,20 @@ func (f *finder) readKey(ctx context.Context) error {
 			// not a truncate, so text to the right of the cursor survives.
 			x := f.state.x
 			start := x
-			for start > 0 && unicode.IsSpace(f.state.input[start-1]) {
-				start--
-			}
-			for start > 0 && !unicode.IsSpace(f.state.input[start-1]) {
-				start--
+			for _, space := range []bool{true, false} {
+				for start > 0 {
+					n := lastClusterLen(f.state.input[:start])
+					if unicode.IsSpace(f.state.input[start-n]) != space {
+						break
+					}
+					start -= n
+				}
 			}
 			if start == x {
 				return nil // nothing before the cursor to kill
 			}
 			f.state.input = append(f.state.input[:start], f.state.input[x:]...)
-			f.state.x = start
+			f.state.x = clusterEnd(f.state.input, start)
 		case tcell.KeyCtrlU:
 			f.state.input = f.state.input[f.state.x:]
 			f.state.x = 0

@@ -20,15 +20,15 @@ type Opt struct {
 	// result carries at most one element.
 	Multi bool
 	// Mouse turns the mouse on: the wheel moves the cursor, a click moves the
-	// cursor to an item, and clicking the cursor's item picks it. With Multi, a
+	// cursor to an item, and clicking the cursor's item is like Enter. With Multi, a
 	// right click moves the cursor to an item and toggles it. Off by default,
 	// since selecting text then needs shift held and the wheel no longer
 	// scrolls the terminal's history. A Screen without an EnableMouse method
 	// must turn on mouse reports by itself.
 	Mouse bool
 	// CopyText returns what Ctrl-Y puts on the clipboard for an item, or "" for
-	// nothing. Nil copies the item as shown, without its ansi styles. It is
-	// called with the picker's lock held, so it must be quick. Ctrl-Y does
+	// nothing. Nil copies the whole item, without its styles when Ansi is set.
+	// It is called with the picker's lock held, so it must be quick. Ctrl-Y does
 	// nothing on a Screen without a SetClipboard method.
 	CopyText func(ID) string
 	// Height controls inline rendering. Counts item rows only -- the prompt

@@ -71,7 +71,7 @@ func TestDraw_ClustersTakeOneCell(t *testing.T) {
 // A match on any rune of a cluster lights up the cluster.
 func TestDraw_HighlightCoversTheCluster(t *testing.T) {
 	f, scr := newGridFinder(t, Opt{}, "aa", "x"+acuteE+"y")
-	f.state.input = []rune("e")
+	f.state.input = []rune("\u0301")
 	f.filter()
 	f._draw()
 	hit, _, _ := scr.styles[[2]int{3, 3}].Decompose()
@@ -130,8 +130,8 @@ func TestEdit_ByCluster(t *testing.T) {
 	}
 }
 
-// A rune that joins the text after the cursor takes the cursor past all of it.
-// Regression: the cursor stayed inside the cluster, so the next key split it.
+// Regression: inserting a rune that joined the cluster after the cursor left the
+// cursor inside the new cluster, so the next key split it.
 func TestEdit_JoinWithWhatFollows(t *testing.T) {
 	for _, tc := range []struct {
 		query string
@@ -149,6 +149,32 @@ func TestEdit_JoinWithWhatFollows(t *testing.T) {
 		events <- tcell.NewEventKey(tcell.KeyRune, tc.typed, tcell.ModNone)
 		require.NoError(t, f.readKey(context.Background()))
 		assert.Equal(t, f.state.x, tc.x, "%q before %q", tc.typed, tc.query)
+	}
+}
+
+// Regression: deleting what kept two characters apart left the cursor inside
+// the one they became, and ctrl-w took the accent off a space.
+func TestRegressionEdit_DeleteJoins(t *testing.T) {
+	for _, tc := range []struct {
+		query string
+		at    int
+		key   tcell.Key
+		want  string
+		x     int
+	}{
+		{"\U0001F1ECx\U0001F1E7", 1, tcell.KeyDelete, ukFlag, 2},
+		{"\U0001F1ECx\U0001F1E7", 2, tcell.KeyBackspace2, ukFlag, 2},
+		{"\U0001F1EC x\U0001F1E7", 3, tcell.KeyCtrlW, "\U0001F1EC \U0001F1E7", 2},
+		{"a \u0301b", 4, tcell.KeyCtrlW, "a \u0301", 3},
+	} {
+		f, _ := newGridFinder(t, Opt{}, "item")
+		f.state.input, f.state.x = []rune(tc.query), tc.at
+		events := make(chan tcell.Event, 1)
+		f.termEventsChan = events
+		events <- tcell.NewEventKey(tc.key, 0, tcell.ModNone)
+		require.NoError(t, f.readKey(context.Background()))
+		assert.Equal(t, string(f.state.input), tc.want, "%q", tc.query)
+		assert.Equal(t, f.state.x, tc.x, "%q", tc.query)
 	}
 }
 

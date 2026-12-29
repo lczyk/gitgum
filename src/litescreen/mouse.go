@@ -13,9 +13,9 @@ import (
 const mouseOff = "\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l"
 
 // mouseOn returns the sequence that asks for the events in flags. Mode 1002
-// includes what 1000 reports and 1003 what 1002 does, so the highest one is
-// enough. Mode 1006 picks the encoding with decimal positions, which has no
-// limit at 223.
+// reports all that 1000 does, and 1003 all that 1002 does, so the highest one is
+// enough. Mode 1006 picks the encoding with decimal positions, which can go past
+// row and column 223.
 func mouseOn(flags tcell.MouseFlags) string {
 	mode := "1000"
 	switch {
@@ -67,8 +67,8 @@ func (s *Screen) setMouse(flags tcell.MouseFlags) {
 		seq += mouseOn(flags)
 	}
 	s.mouse = flags
-	s.mouseHeld = false
-	s.mouseUsed = s.mouseUsed || flags != 0
+	s.mouseDown, s.mouseHeld = false, false
+	s.mouseUsed = s.mouseUsed || flags != 0 && s.live()
 	s.writeIfLive(seq)
 }
 
@@ -80,7 +80,7 @@ const anyWheel = tcell.WheelUp | tcell.WheelDown | tcell.WheelLeft | tcell.Wheel
 func (s *Screen) locateMouse(ev *tcell.EventMouse) tcell.Event {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.mouse == 0 || s.fb == nil || s.done || s.suspended {
+	if s.mouse == 0 || !s.live() {
 		return nil
 	}
 	x, y := ev.Position()
@@ -88,7 +88,9 @@ func (s *Screen) locateMouse(ev *tcell.EventMouse) tcell.Event {
 	inside := y >= 0 && y < s.fb.height
 	wanted := inside || s.mouseHeld
 	if ev.Buttons()&anyWheel == 0 {
-		s.mouseHeld = wanted && ev.Buttons() != tcell.ButtonNone
+		down := ev.Buttons() != tcell.ButtonNone
+		s.mouseHeld = down && (s.mouseHeld || inside && !s.mouseDown)
+		s.mouseDown = down
 	}
 	if !wanted {
 		return nil
@@ -147,16 +149,16 @@ const (
 	discardMax   = 100 * time.Millisecond
 )
 
-// discardInput drops what is waiting on fd until it goes quiet: reports the
-// terminal sent before it saw mouseOff, which the next program to read the
-// terminal would take for typing.
+// discardInput drops what arrives on fd until discardQuiet passes without any,
+// but for no longer than discardMax. The next program to read the terminal would
+// take late mouse reports for typing. Keys typed meanwhile are dropped too.
 func discardInput(fd int) {
 	var buf [256]byte
 	giveUp := time.Now().Add(discardMax)
 	quiet := time.Now().Add(discardQuiet)
 	for now := time.Now(); now.Before(quiet) && now.Before(giveUp); now = time.Now() {
 		// A signal also ends a wait, so not ready doesn't mean silent.
-		if !waitReadable(quiet.Sub(now), fd)[0] {
+		if !waitReadable(min(quiet.Sub(now), giveUp.Sub(now)), fd)[0] {
 			continue
 		}
 		// EAGAIN means readLoop got there first.

@@ -9,7 +9,6 @@ import (
 	ff "github.com/lczyk/gitgum/src/fuzzyfinder"
 )
 
-// clipScreen is a frameScreen with a clipboard.
 type clipScreen struct {
 	*frameScreen
 	copied chan string

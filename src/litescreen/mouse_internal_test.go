@@ -110,6 +110,23 @@ func TestLocateMouse_DroppedWhenOff(t *testing.T) {
 	assert.That(t, s.locateMouse(mouseAt(1, 1, tcell.ButtonNone)) == nil, "disabled")
 }
 
+// A button pressed outside an inline region is not followed out of it again.
+func TestLocateMouse_DragFromOutside(t *testing.T) {
+	s, _, _ := newTestScreen(5, 80, 24, strings.NewReader(""))
+	s.input = &gatedInput{}
+	s.EnableMouse()
+	require.NoError(t, s.Init())
+	defer s.Fini()
+	above, in := s.yOrigin-1, s.yOrigin
+	seen := func(y int, b tcell.ButtonMask) bool { return s.locateMouse(mouseAt(1, y, b)) != nil }
+	assert.That(t, !seen(above, tcell.Button1), "the press")
+	assert.That(t, seen(in, tcell.Button1), "a move inside")
+	assert.That(t, !seen(above, tcell.Button1), "a move back out")
+	assert.That(t, !seen(above, tcell.ButtonNone), "the release")
+	assert.That(t, seen(in, tcell.Button1), "a press inside")
+	assert.That(t, seen(above, tcell.ButtonNone), "its release outside")
+}
+
 func TestLocateMouse_DroppedWhileSuspended(t *testing.T) {
 	s, _, _ := newTestScreen(5, 80, 24, strings.NewReader(""))
 	s.input = &gatedInput{}
@@ -189,7 +206,7 @@ func TestScreen_MouseEvents(t *testing.T) {
 }
 
 func TestHandBack_DiscardsLateReports(t *testing.T) {
-	for _, mouse := range []string{"on", "just turned off", "never on"} {
+	for _, mouse := range []string{"on", "just turned off", "never on", "off before Init"} {
 		s, out, restored := newTestScreen(5, 80, 24, strings.NewReader(""))
 		discarded := 0
 		s.discardInput = func() {
@@ -197,15 +214,20 @@ func TestHandBack_DiscardsLateReports(t *testing.T) {
 			assert.ContainsString(t, out.String(), mouseOff, "the mouse must be off by now")
 			assert.That(t, !*restored, "must come before the terminal echoes again")
 		}
+		if mouse == "off before Init" {
+			s.EnableMouse()
+			s.DisableMouse()
+		}
 		require.NoError(t, s.Init())
-		if mouse != "never on" {
+		on := mouse == "on" || mouse == "just turned off"
+		if on {
 			s.EnableMouse()
 		}
 		if mouse == "just turned off" {
 			s.DisableMouse()
 		}
 		s.Fini()
-		assert.Equal(t, discarded == 1, mouse != "never on", mouse)
+		assert.Equal(t, discarded == 1, on, mouse)
 	}
 }
 

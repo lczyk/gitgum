@@ -3,14 +3,14 @@
 // directly so the process's stdin/stdout remain free for piping, and
 // implements the subset of the tcell.Screen surface a cell-grid TUI needs:
 // Init/Fini/Size/SetContent/Clear/Show/Sync/ShowCursor/HideCursor/
-// EnablePaste/DisablePaste/EnableMouse/DisableMouse/ChannelEvents. No
-// terminfo: the output is the xterm dialect (CSI cursor moves, SGR, DEC
-// private modes 1049/25/7/2026/2004 and 1000/1002/1003/1006 for the mouse),
-// which every terminal in current use speaks; unknown private modes are
-// ignored by the terminals that lack them. Input covers UTF-8 runes, the control bytes, Alt as an ESC
-// prefix, the CSI/SS3 editing, arrow and function keys with xterm modifiers,
-// bracketed paste and the mouse. Suspend/Resume hand the terminal to a child
-// process and take it back.
+// SetCursorStyle/SetClipboard/EnablePaste/DisablePaste/EnableMouse/
+// DisableMouse/ChannelEvents. No terminfo: the output is the xterm dialect (CSI
+// cursor moves, SGR, DECSCUSR, OSC 52, DEC private modes 1049/25/7/2026/2004
+// and 1000/1002/1003/1006 for the mouse), which every terminal in current use
+// speaks; what a terminal doesn't know it ignores. Input covers UTF-8 runes,
+// the control bytes, Alt as an ESC prefix, the CSI/SS3 editing, arrow and
+// function keys with xterm modifiers, bracketed paste and the mouse.
+// Suspend/Resume hand the terminal to a child process and take it back.
 //
 // The renderer was developed based on fzf's LightRenderer (junegunn/fzf,
 // src/tui/light.go). The architecture, ANSI handling approach, and several
@@ -353,9 +353,11 @@ type Screen struct {
 	paste bool
 
 	// mouse holds the mouse events wanted, 0 for none, kept across Suspend
-	// like paste. mouseHeld is set while a button pressed inside the region is
-	// down. mouseUsed is set once the mouse has been on. Guarded by mu.
+	// like paste. mouseDown is set while a button is down, and mouseHeld when it
+	// was pressed inside the region. mouseUsed is set once the terminal has been
+	// asked for the mouse since takeOver. Guarded by mu.
 	mouse     tcell.MouseFlags
+	mouseDown bool
 	mouseHeld bool
 	mouseUsed bool
 
@@ -1105,9 +1107,9 @@ func (s *Screen) cleanup() {
 }
 
 // handBack undoes the terminal state takeOver set up: paste and mouse mode,
-// the cursor shape, the region or alt screen, raw mode. Caller holds mu. Without a grid nothing
-// was drawn, so nothing is written: a signal queued while a failed Init
-// withdraws its registration still runs cleanup.
+// the cursor shape, the region or alt screen, raw mode. Caller holds mu.
+// Without a grid nothing was drawn, so nothing is written: a signal queued
+// while a failed Init withdraws its registration still runs cleanup.
 func (s *Screen) handBack() {
 	if s.fb != nil {
 		if s.paste {
@@ -1115,7 +1117,7 @@ func (s *Screen) handBack() {
 		}
 		if s.mouse != 0 {
 			s.out.Write([]byte(mouseOff))
-			s.mouseHeld = false
+			s.mouseDown, s.mouseHeld = false, false
 		}
 		if s.cursorStyle != tcell.CursorStyleDefault {
 			s.out.Write([]byte(cursorStyleSeq(tcell.CursorStyleDefault)))
@@ -1126,6 +1128,7 @@ func (s *Screen) handBack() {
 		}
 		if s.mouseUsed {
 			s.discardInput()
+			s.mouseUsed = false
 		}
 	}
 	if s.restore != nil {
@@ -1164,6 +1167,7 @@ func (s *Screen) takeOver(termW, termH, cursorRow, cursorCol int) {
 	}
 	if s.mouse != 0 {
 		s.out.Write([]byte(mouseOn(s.mouse)))
+		s.mouseUsed = true
 	}
 	if s.cursorStyle != tcell.CursorStyleDefault {
 		s.out.Write([]byte(cursorStyleSeq(s.cursorStyle)))
@@ -1409,11 +1413,14 @@ func (s *Screen) setPaste(on bool, seq string) {
 	s.writeIfLive(seq)
 }
 
+// live reports whether the screen owns the terminal. Caller holds mu.
+func (s *Screen) live() bool { return s.fb != nil && !s.done && !s.suspended }
+
 // writeIfLive sends seq while the screen owns the terminal. A mode set before
 // Init or while suspended is applied by takeOver instead.
 // Caller holds mu.
 func (s *Screen) writeIfLive(seq string) {
-	if s.fb != nil && !s.done && !s.suspended {
+	if s.live() {
 		s.out.Write([]byte(seq))
 	}
 }

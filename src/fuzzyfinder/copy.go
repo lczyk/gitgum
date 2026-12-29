@@ -1,7 +1,7 @@
 package fuzzyfinder
 
-// clipboardScreen is the optional half of a Screen that can reach the
-// clipboard. tcell.Screen and litescreen.Screen both have it.
+// clipboardScreen is what a Screen needs on top for the copy key.
+// tcell.Screen and litescreen.Screen both have it.
 type clipboardScreen interface {
 	SetClipboard([]byte)
 }

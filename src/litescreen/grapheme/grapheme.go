@@ -2,8 +2,8 @@
 // one character, and measures them in terminal columns. An emoji built from
 // several runes is one cluster, as is a letter with its accents.
 //
-// Terminals don't all agree on widths. These are the ones most current
-// terminals use.
+// Terminals don't all agree on the width of a cluster. Here it is never more
+// than two columns.
 package grapheme
 
 import (
@@ -23,7 +23,7 @@ const emojiPresentation = '\ufe0f'
 // Control characters and clusters that start with a zero-width rune take none.
 func All(s string) iter.Seq2[string, int] {
 	return func(yield func(string, int) bool) {
-		state := -1
+		s, state := s, -1
 		for len(s) > 0 {
 			var cluster string
 			// PERF: an ascii character before another one is a cluster by itself, except in "\r\n".
@@ -68,7 +68,8 @@ func Split(cluster string) (mainc rune, combc []rune) {
 }
 
 // Truncate cuts s to at most w columns, ending it in tail if anything was
-// cut. A tail that doesn't fit is cut too.
+// cut. A tail that doesn't fit is cut too, and it must not start with a mark
+// that would join the text before it.
 func Truncate(s string, w int, tail string) string {
 	if Width(s) <= w {
 		return s
