@@ -519,9 +519,10 @@ func (r Repo) currentBranchUpstreamFromConfig() (string, error) {
 // warning instead of conflating the two. `ls-remote --exit-code` exits 2
 // specifically for "remote reachable, no matching ref"; any other non-zero
 // exit (auth failure, DNS/network error, etc.) means the remote itself
-// couldn't be queried.
+// couldn't be queried. It asks for the full ref, since for a bare name
+// ls-remote also reports a branch called other/name.
 func (r Repo) RemoteBranchReachability(remote, branch string) (exists, reachable bool) {
-	_, _, err := r.runReadNet(context.Background(), "ls-remote", "--exit-code", "--heads", remote, branch)
+	_, _, err := r.runReadNet(context.Background(), "ls-remote", "--exit-code", "--heads", remote, "refs/heads/"+branch)
 	if err == nil {
 		return true, true
 	}

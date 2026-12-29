@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"unicode"
 
 	"github.com/lczyk/gitgum/internal/git"
 	"github.com/lczyk/gitgum/internal/pr"
@@ -236,7 +237,8 @@ func checkLayout(f *facts) []Finding {
 	wtPaths := map[string]bool{}
 	parents := map[string][]string{}
 
-	for _, wt := range wts {
+	suggested := map[string]bool{}
+	for i, wt := range wts {
 		if wt.Bare || wt.Prunable {
 			continue // bare has no worktree dir; prunable's path is stale
 		}
@@ -248,7 +250,7 @@ func checkLayout(f *facts) []Finding {
 		if nameOK && !MatchesRepoDir(filepath.Base(clean), repoName) {
 			out = append(out, Finding{Check: "dir-naming", Severity: SevFixable,
 				Message: fmt.Sprintf("worktree dir %q does not match the %q / %q-N pattern", clean, repoName, repoName),
-				Fixes:   []string{fmt.Sprintf("mv %s %s", clean, filepath.Join(parent, repoName))}})
+				Fixes:   renameFixes(clean, freeRepoDir(parent, repoName, suggested), i == 0, len(wts) > 1)})
 		}
 	}
 
@@ -322,6 +324,45 @@ func ForgeRepoNames(urls []string) []string {
 		}
 	}
 	return sortedKeys(seen)
+}
+
+// freeRepoDir returns the first of <repo>, <repo>-2, <repo>-3... in parent that
+// doesn't exist and isn't in taken, and adds it to taken.
+func freeRepoDir(parent, repo string, taken map[string]bool) string {
+	dir := filepath.Join(parent, repo)
+	for n := 2; ; n++ {
+		if _, err := os.Lstat(dir); err != nil && !taken[dir] {
+			taken[dir] = true
+			return dir
+		}
+		dir = filepath.Join(parent, fmt.Sprintf("%s-%d", repo, n))
+	}
+}
+
+// renameFixes returns the commands that rename a worktree's dir. Git records
+// where the worktrees are, so a linked worktree has to be moved by git, and moving
+// the main one breaks the linked ones until a repair.
+func renameFixes(from, to string, isMain, hasLinked bool) []string {
+	if !isMain {
+		return []string{fmt.Sprintf("git worktree move %s %s", shellQuote(from), shellQuote(to))}
+	}
+	fixes := []string{fmt.Sprintf("mv %s %s", shellQuote(from), shellQuote(to))}
+	if hasLinked {
+		fixes = append(fixes, fmt.Sprintf("git -C %s worktree repair", shellQuote(to)))
+	}
+	return fixes
+}
+
+// shellQuote quotes s for a POSIX shell or fish, if it needs it. Backslashes go
+// outside the quotes, since fish takes \\ and \' inside them as escapes.
+func shellQuote(s string) string {
+	plain := func(r rune) bool {
+		return unicode.IsLetter(r) || unicode.IsDigit(r) || strings.ContainsRune("/._-+:@%,", r)
+	}
+	if s != "" && strings.IndexFunc(s, func(r rune) bool { return !plain(r) }) == -1 {
+		return s
+	}
+	return "'" + strings.NewReplacer("'", `'"'"'`, `\`, `'\\'`).Replace(s) + "'"
 }
 
 // MatchesRepoDir reports whether base is "<repo>" or "<repo>-N" for a positive

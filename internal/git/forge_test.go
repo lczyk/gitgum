@@ -109,6 +109,12 @@ func TestParseForgeURLRoute(t *testing.T) {
 		{"https://gitlab.com/group/subgroup/project", "group/subgroup/project", RouteNone, 0, ""},
 		{"https://gitlab.com/group/subgroup/project/-/merge_requests/12", "group/subgroup/project", RoutePR, 12, ""},
 		{"https://gitlab.com/group/project/-/tree/feat/x", "group/project", RouteTree, 0, "feat/x"},
+		// REGRESSION: the port was read as the owner
+		{"https://github.com:443/ml-explore/mlx/pull/3161", "ml-explore/mlx", RoutePR, 3161, ""},
+		{"ssh://git@gitlab.com:22/group/subgroup/project.git", "group/subgroup/project", RouteNone, 0, ""},
+		{"ssh://git@git.example.com:2222/a/b.git", "a/b", RouteNone, 0, ""},
+		// without a scheme a number after the colon is the owner
+		{"git@github.com:443/repo", "443/repo", RouteNone, 0, ""},
 		// an unmodelled host has no routing scheme gg may assume
 		{"https://git.example.com/a/b/c", "a/b/c", RouteNone, 0, ""},
 		// launchpad models no routes: the whole path is the project

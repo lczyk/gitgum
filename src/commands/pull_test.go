@@ -352,3 +352,17 @@ func TestPullCommand_UpstreamGoneFromRemote(t *testing.T) {
 	assert.That(t, !strings.Contains(errBuf.String(), "narrow fetch refspec"),
 		"must not blame the refspec: ", errBuf.String())
 }
+
+// REGRESSION: ls-remote matches the end of a ref, so other/feature on the remote
+// was taken for feature, and fetching feature then failed.
+func TestPullCommand_UpstreamGoneButNamesakeUnderAPrefix(t *testing.T) {
+	t.Parallel()
+	local, _ := temp_repo.NewRepoWithRemote(t)
+	temp_repo.RunGit(t, local, "push", "origin", "HEAD:refs/heads/other/feature")
+	temp_repo.RunGit(t, local, "checkout", "-b", "feature")
+	temp_repo.RunGit(t, local, "config", "branch.feature.remote", "origin")
+	temp_repo.RunGit(t, local, "config", "branch.feature.merge", "refs/heads/feature")
+
+	cmd := &PullCommand{cmdIO: cmdIO{Out: &strings.Builder{}, Err: &strings.Builder{}, UI: &stubSelector{}, Repo: git.Repo{Dir: local}}}
+	require.Error(t, cmd.Execute(nil), "does not exist on remote 'origin'")
+}

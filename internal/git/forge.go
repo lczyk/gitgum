@@ -380,8 +380,9 @@ func ParseForgeURL(raw string) (ForgeURL, bool) {
 	if s == "" {
 		return ForgeURL{}, false
 	}
-	if i := strings.Index(s, "://"); i != -1 { // drop scheme
-		s = s[i+3:]
+	_, rest, hasScheme := strings.Cut(s, "://")
+	if hasScheme {
+		s = rest
 	}
 	if i := strings.LastIndex(s, "@"); i != -1 { // drop userinfo (git@)
 		s = s[i+1:]
@@ -393,8 +394,11 @@ func ParseForgeURL(raw string) (ForgeURL, bool) {
 	slash := strings.IndexByte(s, '/')
 	switch {
 	case colon != -1 && (slash == -1 || colon < slash):
-		// scp form host:path
+		// scp form host:path, or host:port/path behind a scheme
 		host, path = s[:colon], s[colon+1:]
+		if port, rest, ok := strings.Cut(path, "/"); ok && hasScheme && strings.Trim(port, "0123456789") == "" {
+			path = rest
+		}
 	case slash != -1:
 		first := s[:slash]
 		if looksLikeHost(first) {

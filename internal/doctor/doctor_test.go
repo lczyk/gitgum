@@ -2,6 +2,7 @@ package doctor
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -206,6 +207,38 @@ func TestCheckLayout_DirNaming(t *testing.T) {
 	require.Equal(t, len(naming), 1, "dir named wrongname flagged")
 	assert.Equal(t, naming[0].Severity, SevFixable)
 	assert.ContainsString(t, naming[0].Fixes[0], "gitgum")
+}
+
+// REGRESSION: the suggested mv didn't quote the paths, could move a worktree into
+// a directory that has the name already, and left git with the old paths.
+func TestCheckLayout_DirNamingFixWorks(t *testing.T) {
+	t.Parallel()
+	root := filepath.Join(t.TempDir(), `it's \\ here\`)
+	repo := filepath.Join(root, "wrong name")
+	require.NoError(t, os.MkdirAll(repo, 0o755))
+	initRepoAt(t, repo)
+	temp_repo.RunGit(t, repo, "remote", "add", "lczyk", "https://github.com/lczyk/gitgum")
+	temp_repo.RunGit(t, repo, "worktree", "add", filepath.Join(root, "wrong too"), "-b", "feat")
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "gitgum-2"), 0o755))
+
+	var fixes []string
+	for _, f := range checkLayout(newFacts(git.Repo{Dir: repo})) {
+		if f.Check == "dir-naming" {
+			fixes = append(fixes, f.Fixes...)
+		}
+	}
+	// one shell, whose working directory moves along with the repo
+	cmd := exec.Command("sh", "-ec", strings.Join(fixes, "\n"))
+	cmd.Dir = repo
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, "%q: %s", fixes, out)
+	for _, dir := range []string{"gitgum", "gitgum-3"} {
+		temp_repo.RunGit(t, filepath.Join(root, dir), "status")
+	}
+	assert.Equal(t, shellQuote(`a'b\`), `'a'"'"'b'\\''`, "fish takes a backslash in quotes as an escape")
+	left, err := os.ReadDir(filepath.Join(root, "gitgum-2"))
+	require.NoError(t, err)
+	assert.Len(t, left, 0)
 }
 
 func TestCheckLayout_CleanNoGithubRemote(t *testing.T) {
