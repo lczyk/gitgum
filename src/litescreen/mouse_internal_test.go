@@ -231,6 +231,24 @@ func TestHandBack_DiscardsLateReports(t *testing.T) {
 	}
 }
 
+// REGRESSION: readLoop was still running next to discardInput, so each could
+// read half a report. The half that readLoop got then looked typed.
+func TestHandBack_OnlyOneReaderOfLateReports(t *testing.T) {
+	in, _ := pipeInput(t)
+	in.teardown()
+	s, _, _ := newTestScreen(5, 80, 24, nil)
+	s.input = in
+	discarded := false
+	s.discardInput = func() {
+		discarded = true
+		assert.That(t, s.readStop == nil, "the reader must have stopped by now")
+	}
+	require.NoError(t, s.Init())
+	s.EnableMouse()
+	s.Fini()
+	assert.That(t, discarded, "drained")
+}
+
 func TestDiscardInput(t *testing.T) {
 	in, pw := pipeInput(t)
 	pw.WriteString("\x1b[<35;1;1M")

@@ -1127,6 +1127,12 @@ func (s *Screen) handBack() {
 			fmt.Fprintf(s.out, "\x1b[%d;%dH", s.yOrigin, s.partialCol)
 		}
 		if s.mouseUsed {
+			// Two readers could split a report between them. A source that is
+			// no waiter isn't a terminal: there is nothing to discard, and its
+			// Read may block for ever.
+			if _, ok := s.input.(waiter); ok {
+				s.stopReader()
+			}
 			s.discardInput()
 			s.mouseUsed = false
 		}
@@ -1686,20 +1692,40 @@ func resetEscTimer(t *time.Timer) {
 // sequences and UTF-8 continuation bytes). Returns nil if the bytes don't
 // form a recognized event.
 func parseEvent(b byte, ch <-chan byte) tcell.Event {
+	alt := false
+	for {
+		var ev tcell.Event
+		next, prefix := none, false
+		switch {
+		case b == 0x1b:
+			ev, next, prefix = parseEscape(ch)
+		case b >= 0x80:
+			ev, next = parseUTF8(b, ch)
+		default:
+			ev = asciiEvent(b)
+		}
+		if next == none {
+			if alt {
+				return withAlt(ev)
+			}
+			return ev
+		}
+		b, alt = byte(next), prefix
+	}
+}
+
+// The parsers of longer sequences return an event, or the byte to go on from
+// when a sequence is cut off or the ESC was only Alt. none is no such byte.
+const none = -1
+
+func asciiEvent(b byte) tcell.Event {
 	switch {
-	case b == 0x1b:
-		return parseEscape(ch)
 	case b == 0x7f:
 		return tcell.NewEventKey(tcell.KeyBackspace2, 0, tcell.ModNone)
 	case b < 0x20:
 		return controlByteEvent(b)
-	case b < 0x80:
-		// Plain ASCII printable.
-		return tcell.NewEventKey(tcell.KeyRune, rune(b), tcell.ModNone)
-	default:
-		// UTF-8 multibyte sequence.
-		return parseUTF8(b, ch)
 	}
+	return tcell.NewEventKey(tcell.KeyRune, rune(b), tcell.ModNone)
 }
 
 // controlByteEvent maps an ASCII control byte (0x00-0x1F) to a tcell event,
@@ -1727,7 +1753,9 @@ func controlByteEvent(b byte) tcell.Event {
 	return tcell.NewEventKey(tcell.KeyCtrlSpace+tcell.Key(b), 0, tcell.ModCtrl)
 }
 
-func parseEscape(ch <-chan byte) tcell.Event {
+// parseEscape reads what follows an ESC. prefix is true when the ESC was Alt held
+// with the key that starts at next.
+func parseEscape(ch <-chan byte) (ev tcell.Event, next int, prefix bool) {
 	// After ESC, wait briefly for follow-up bytes. If none, it's a bare ESC.
 	timer := time.NewTimer(escTimeout)
 	defer timer.Stop()
@@ -1735,23 +1763,25 @@ func parseEscape(ch <-chan byte) tcell.Event {
 	var b byte
 	select {
 	case <-timer.C:
-		return tcell.NewEventKey(tcell.KeyEsc, 0, tcell.ModNone)
+		return tcell.NewEventKey(tcell.KeyEsc, 0, tcell.ModNone), none, false
 	case bb, ok := <-ch:
 		if !ok {
-			return tcell.NewEventKey(tcell.KeyEsc, 0, tcell.ModNone)
+			return tcell.NewEventKey(tcell.KeyEsc, 0, tcell.ModNone), none, false
 		}
 		b = bb
 	}
 
 	switch b {
 	case '[':
-		return parseCSI(ch)
+		ev, next = parseCSI(ch)
+		return ev, next, false
 	case 'O':
-		return parseSS3(ch)
+		ev, next = parseSS3(ch)
+		return ev, next, false
 	}
 	// Any other byte after ESC is a key with Alt held: ESC x is Alt-x, and
 	// ESC ahead of a whole sequence (ESC ESC [ A) is that key with Alt.
-	return withAlt(parseEvent(b, ch))
+	return nil, int(b), true
 }
 
 // withAlt adds the Alt modifier to a key event; nil and non-key events pass
@@ -1768,7 +1798,7 @@ func withAlt(ev tcell.Event) tcell.Event {
 // returns the tcell event they stand for. Recognised: arrows, Home, End, PgUp, PgDn,
 // Insert, Delete, F1-F12, paste markers and mouse reports. With nothing after
 // it, "ESC [" is Alt-[.
-func parseCSI(ch <-chan byte) tcell.Event {
+func parseCSI(ch <-chan byte) (ev tcell.Event, next int) {
 	var params []byte
 	cut := func() tcell.Event {
 		if len(params) == 0 {
@@ -1782,13 +1812,16 @@ func parseCSI(ch <-chan byte) tcell.Event {
 	for {
 		select {
 		case <-timer.C:
-			return cut()
+			return cut(), none
 		case b, ok := <-ch:
 			if !ok {
-				return cut()
+				return cut(), none
+			}
+			if b == 0x1b { // cut off by the next sequence
+				return nil, 0x1b
 			}
 			if b >= 0x40 && b <= 0x7e {
-				return mapCSI(string(params), b)
+				return mapCSI(string(params), b), none
 			}
 			params = append(params, b)
 			// Reset the timer for the next byte; CSI sequences arrive
@@ -1878,42 +1911,44 @@ var tildeKeys = map[string]tcell.Key{
 // CSI form (\x1b[A). Both must work, so we map the same final bytes here as
 // in parseCSI. F1-F4 arrive this way in application keypad mode. With nothing
 // after it, "ESC O" is Alt-O.
-func parseSS3(ch <-chan byte) tcell.Event {
+func parseSS3(ch <-chan byte) (ev tcell.Event, next int) {
 	altO := tcell.NewEventKey(tcell.KeyRune, 'O', tcell.ModAlt)
 	timer := time.NewTimer(escTimeout)
 	defer timer.Stop()
 	select {
 	case <-timer.C:
-		return altO
+		return altO, none
 	case b, ok := <-ch:
 		if !ok {
-			return altO
+			return altO, none
 		}
 		switch b {
+		case 0x1b: // cut off by the next sequence
+			return nil, 0x1b
 		case 'A':
-			return tcell.NewEventKey(tcell.KeyUp, 0, tcell.ModNone)
+			return tcell.NewEventKey(tcell.KeyUp, 0, tcell.ModNone), none
 		case 'B':
-			return tcell.NewEventKey(tcell.KeyDown, 0, tcell.ModNone)
+			return tcell.NewEventKey(tcell.KeyDown, 0, tcell.ModNone), none
 		case 'C':
-			return tcell.NewEventKey(tcell.KeyRight, 0, tcell.ModNone)
+			return tcell.NewEventKey(tcell.KeyRight, 0, tcell.ModNone), none
 		case 'D':
-			return tcell.NewEventKey(tcell.KeyLeft, 0, tcell.ModNone)
+			return tcell.NewEventKey(tcell.KeyLeft, 0, tcell.ModNone), none
 		case 'H':
-			return tcell.NewEventKey(tcell.KeyHome, 0, tcell.ModNone)
+			return tcell.NewEventKey(tcell.KeyHome, 0, tcell.ModNone), none
 		case 'F':
-			return tcell.NewEventKey(tcell.KeyEnd, 0, tcell.ModNone)
+			return tcell.NewEventKey(tcell.KeyEnd, 0, tcell.ModNone), none
 		case 'P', 'Q', 'R', 'S':
-			return tcell.NewEventKey(tcell.KeyF1+tcell.Key(b-'P'), 0, tcell.ModNone)
+			return tcell.NewEventKey(tcell.KeyF1+tcell.Key(b-'P'), 0, tcell.ModNone), none
 		}
 	}
-	return nil
+	return nil, none
 }
 
 // parseUTF8 collects continuation bytes for a multibyte rune.
-func parseUTF8(lead byte, ch <-chan byte) tcell.Event {
+func parseUTF8(lead byte, ch <-chan byte) (ev tcell.Event, next int) {
 	want := utf8ContinuationCount(lead)
 	if want == 0 {
-		return nil
+		return nil, none
 	}
 	buf := []byte{lead}
 	timer := time.NewTimer(escTimeout)
@@ -1922,20 +1957,23 @@ func parseUTF8(lead byte, ch <-chan byte) tcell.Event {
 	for range want {
 		select {
 		case <-timer.C:
-			return nil
+			return nil, none
 		case b, ok := <-ch:
 			if !ok {
-				return nil
+				return nil, none
+			}
+			if b&0xc0 != 0x80 { // broken off, b starts something new
+				return nil, int(b)
 			}
 			buf = append(buf, b)
 		}
 		resetEscTimer(timer)
 	}
-	r, _ := utf8.DecodeRune(buf)
-	if r == utf8.RuneError {
-		return nil
+	r, size := utf8.DecodeRune(buf)
+	if size != len(buf) {
+		return nil, none
 	}
-	return tcell.NewEventKey(tcell.KeyRune, r, tcell.ModNone)
+	return tcell.NewEventKey(tcell.KeyRune, r, tcell.ModNone), none
 }
 
 // utf8ContinuationCount returns how many continuation bytes follow the lead

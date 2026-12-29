@@ -273,7 +273,7 @@ func TestRegressionAltOnSequenceIntroducers(t *testing.T) {
 		closed := preloaded(byte(r))
 		close(closed)
 		for name, ch := range map[string]chan byte{"timeout": preloaded(byte(r)), "closed": closed} {
-			ev, ok := parseEscape(ch).(*tcell.EventKey)
+			ev, ok := parseEvent(0x1b, ch).(*tcell.EventKey)
 			require.That(t, ok, "%s: Alt-%c was dropped", name, r)
 			assert.Equal(t, ev.Rune(), r)
 			assert.Equal(t, ev.Modifiers(), tcell.ModAlt)

@@ -24,6 +24,8 @@ func preloaded(bs ...byte) chan byte {
 	return ch
 }
 
+func parsed(ev tcell.Event, _ int) tcell.Event { return ev }
+
 func TestControlByteEvent(t *testing.T) {
 	tests := []struct {
 		name string
@@ -100,7 +102,7 @@ func TestParseCSI(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			ev := parseCSI(preloaded(tc.bytes...))
+			ev := parsed(parseCSI(preloaded(tc.bytes...)))
 			ek, ok := ev.(*tcell.EventKey)
 			assert.That(t, ok, "expected *EventKey")
 			assert.Equal(t, ek.Key(), tc.key)
@@ -109,7 +111,7 @@ func TestParseCSI(t *testing.T) {
 }
 
 func TestParseCSI_BackTab(t *testing.T) {
-	ev := parseCSI(preloaded('Z'))
+	ev := parsed(parseCSI(preloaded('Z')))
 	assert.That(t, ev != nil, "CSI Z should produce backtab event")
 	kev := ev.(*tcell.EventKey)
 	assert.Equal(t, kev.Key(), tcell.KeyBacktab)
@@ -131,12 +133,12 @@ func TestParseSS3(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			ev := parseSS3(preloaded(tc.b))
+			ev := parsed(parseSS3(preloaded(tc.b)))
 			ek := ev.(*tcell.EventKey)
 			assert.Equal(t, ek.Key(), tc.key)
 		})
 	}
-	assert.That(t, parseSS3(preloaded('q')) == nil, "unknown SS3 final returns nil")
+	assert.That(t, parsed(parseSS3(preloaded('q'))) == nil, "unknown SS3 final returns nil")
 }
 
 // F1-F4 arrive as SS3 P-S in application mode (xterm, vt100 lineage) and as
@@ -149,7 +151,7 @@ func TestFunctionKeys(t *testing.T) {
 		{'P', tcell.KeyF1}, {'Q', tcell.KeyF2}, {'R', tcell.KeyF3}, {'S', tcell.KeyF4},
 	}
 	for _, tc := range ss3 {
-		ev := parseSS3(preloaded(tc.b))
+		ev := parsed(parseSS3(preloaded(tc.b)))
 		require.That(t, ev != nil, "SS3 %c", tc.b)
 		assert.Equal(t, ev.(*tcell.EventKey).Key(), tc.key)
 	}
@@ -220,7 +222,7 @@ func TestParseCSI_Malformed(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			// All of these should return nil (silently ignored) and not panic.
-			ev := parseCSI(preloaded(tc.bytes...))
+			ev := parsed(parseCSI(preloaded(tc.bytes...)))
 			assert.Nil(t, ev, "expected nil event for malformed CSI")
 		})
 	}
@@ -285,31 +287,31 @@ func TestParseEscape_Alt(t *testing.T) {
 
 func TestParseUTF8(t *testing.T) {
 	// 'あ' (Japanese hiragana) = U+3042 = 0xe3 0x81 0x82
-	ev := parseUTF8(0xe3, preloaded(0x81, 0x82))
+	ev := parsed(parseUTF8(0xe3, preloaded(0x81, 0x82)))
 	ek := ev.(*tcell.EventKey)
 	assert.Equal(t, ek.Key(), tcell.KeyRune)
 	assert.Equal(t, ek.Rune(), 'あ')
 
 	// Bulgarian 'З' = U+0417 = 0xd0 0x97
-	ev = parseUTF8(0xd0, preloaded(0x97))
+	ev = parsed(parseUTF8(0xd0, preloaded(0x97)))
 	ek = ev.(*tcell.EventKey)
 	assert.Equal(t, ek.Rune(), 'З')
 
 	// '🚀' = U+1F680 = 0xf0 0x9f 0x9a 0x80
-	ev = parseUTF8(0xf0, preloaded(0x9f, 0x9a, 0x80))
+	ev = parsed(parseUTF8(0xf0, preloaded(0x9f, 0x9a, 0x80)))
 	ek = ev.(*tcell.EventKey)
 	assert.Equal(t, ek.Rune(), '🚀')
 }
 
 func TestParseUTF8_BadLead(t *testing.T) {
 	// 0xff isn't a valid UTF-8 lead byte.
-	assert.That(t, parseUTF8(0xff, preloaded()) == nil, "bad lead returns nil")
+	assert.That(t, parsed(parseUTF8(0xff, preloaded())) == nil, "bad lead returns nil")
 }
 
 func TestParseEscape_BareEsc(t *testing.T) {
 	// No follow-up bytes: parser waits escTimeout, then emits bare Esc.
 	start := time.Now()
-	ev := parseEscape(preloaded())
+	ev := parseEvent(0x1b, preloaded())
 	elapsed := time.Since(start)
 
 	ek := ev.(*tcell.EventKey)

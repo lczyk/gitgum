@@ -161,7 +161,6 @@ func discardInput(fd int) {
 		if !waitReadable(min(quiet.Sub(now), giveUp.Sub(now)), fd)[0] {
 			continue
 		}
-		// EAGAIN means readLoop got there first.
 		if n, err := syscall.Read(fd, buf[:]); n <= 0 && err != syscall.EAGAIN && err != syscall.EINTR {
 			return
 		}

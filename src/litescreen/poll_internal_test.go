@@ -55,9 +55,12 @@ func TestFdInput_WaitReturnsOnWake(t *testing.T) {
 
 func TestFdInput_WaitTimesOut(t *testing.T) {
 	in, _ := pipeInput(t)
-	start := time.Now()
-	in.wait(30 * time.Millisecond)
-	assert.That(t, time.Since(start) >= 30*time.Millisecond, "wait must hold for the timeout with nothing to read")
+	waits := 0
+	for start := time.Now(); time.Since(start) < 30*time.Millisecond; waits++ {
+		in.wait(30 * time.Millisecond)
+	}
+	// Any signal ends a wait early, and the go runtime sends itself some.
+	assert.That(t, waits < 10, "wait must hold for the timeout with nothing to read, took %d", waits)
 }
 
 // Fini can call wake before readLoop has run setup, or after teardown; both

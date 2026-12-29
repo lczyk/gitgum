@@ -2,7 +2,12 @@ package litescreen
 
 import (
 	"bytes"
+	"runtime/debug"
+	"slices"
 	"testing"
+
+	"github.com/gdamore/tcell/v2"
+	"github.com/lczyk/assert"
 )
 
 // isSubsequence reports whether sub can be formed from in by deleting bytes.
@@ -43,4 +48,59 @@ func FuzzSplitCPR(f *testing.F) {
 			t.Fatalf("bytes removed from %q without a report in it: %q", in, rest)
 		}
 	})
+}
+
+// parseAll returns the events for all of in. The channel is closed after it, so an
+// unfinished sequence at the end doesn't wait for more.
+func parseAll(in []byte) []tcell.Event {
+	ch := preloaded(in...)
+	close(ch)
+	var evs []tcell.Event
+	for b := range ch {
+		if ev := parseEvent(b, ch); ev != nil {
+			evs = append(evs, ev)
+		}
+	}
+	return evs
+}
+
+// FuzzParseEvent sends an arrow key after anything at all. If the bytes before
+// it swallowed its ESC, "[A" would come out as typed text.
+func FuzzParseEvent(f *testing.F) {
+	for _, s := range []string{"", "a\u00e9\u65e5", "\x1b", "\x1b[", "\x1b[1;", "\x1bO", "\xc3", "\xf0\x9f", "\x1b[<0;1;1M", "\x1b\xc3", "\x1b\x1b[1;", "\x1b\x1b", "\x1b[200~x\x1b[201~", "\ufffd"} {
+		f.Add([]byte(s))
+	}
+	f.Fuzz(func(t *testing.T, in []byte) {
+		evs := parseAll(append(slices.Clone(in), "\x1b[A"...))
+		if len(evs) > len(in)+1 {
+			t.Fatalf("%d events for %q", len(evs), in)
+		}
+		if len(evs) == 0 {
+			t.Fatalf("nothing for up after %q", in)
+		}
+		mod := tcell.ModNone
+		if bytes.HasSuffix(in, []byte("\x1b")) {
+			mod = tcell.ModAlt
+		}
+		if k, ok := evs[len(evs)-1].(*tcell.EventKey); !ok || k.Key() != tcell.KeyUp || k.Modifiers() != mod {
+			t.Fatalf("up after %q came out as %v", in, evs[len(evs)-1])
+		}
+	})
+}
+
+// A long run of broken sequences must not recurse until the stack overflows.
+func TestParseEvent_BrokenRunsDontNest(t *testing.T) {
+	defer debug.SetMaxStack(debug.SetMaxStack(1 << 20))
+	for _, s := range []string{"\xc3", "\x1b", "\x1b[", "\x1bO"} {
+		parseAll(bytes.Repeat([]byte(s), 50000))
+	}
+}
+
+func TestParseEvent_TextComesOutAsTyped(t *testing.T) {
+	const text = "a ~\u00e9\u0301\u65e5\U0001F469\u200d\U0001F680\ufffd"
+	var got []rune
+	for _, ev := range parseAll([]byte(text)) {
+		got = append(got, ev.(*tcell.EventKey).Rune())
+	}
+	assert.Equal(t, string(got), text)
 }
