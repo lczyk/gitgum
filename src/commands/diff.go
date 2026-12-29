@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/gdamore/tcell/v2"
+	"github.com/lczyk/gitgum/internal/git"
 	"github.com/lczyk/gitgum/src/filetree"
 	"github.com/lczyk/gitgum/src/litescreen"
 )
@@ -98,7 +99,12 @@ func (d *DiffCommand) renderUntracked(w io.Writer) error {
 }
 
 func (d *DiffCommand) collectUntrackedEntries() ([]filetree.Item, error) {
-	out, _, err := d.repo().Run("ls-files", "--others", "--exclude-standard", "-z")
+	// ls-files only looks below the directory it runs in.
+	root, err := repoRoot(d.repo())
+	if err != nil {
+		return nil, err
+	}
+	out, _, err := git.Repo{Dir: root}.RunRaw("ls-files", "--others", "--exclude-standard", "-z")
 	if err != nil {
 		return nil, fmt.Errorf("git ls-files: %w", err)
 	}
@@ -111,7 +117,7 @@ func (d *DiffCommand) collectUntrackedEntries() ([]filetree.Item, error) {
 		if p == "" {
 			continue
 		}
-		full := filepath.Join(d.repo().Dir, p)
+		full := filepath.Join(root, p)
 		ns := countUntrackedLines(full, untrackedCountTimeout)
 		entries = append(entries, leafItem("??", p, &ns))
 	}

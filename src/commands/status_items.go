@@ -15,22 +15,22 @@ type numstat struct {
 	binary         bool // file detected as binary
 }
 
-// numstats reads `git diff --numstat HEAD --no-renames` into a path-keyed map.
+// numstats reads `git diff --numstat --no-renames -z HEAD` into a path-keyed map.
 // Untracked files, binary diffs, rename markers and empty repos (no HEAD) have
 // no entry -- the renderer simply omits the count for those.
 func numstats(repo git.Repo) map[string]numstat {
-	out, _, err := repo.Run("diff", "--numstat", "--no-renames", "HEAD")
+	out, _, err := repo.Run("diff", "--numstat", "--no-renames", "-z", "HEAD")
 	if err != nil {
 		return nil
 	}
 	return parseNumstat(out)
 }
 
-// parseNumstat parses `git diff --numstat` output into a path-keyed map.
+// parseNumstat parses `git diff --numstat -z` output into a path-keyed map.
 // Binary diffs (added/deleted == "-") are skipped.
 func parseNumstat(out string) map[string]numstat {
 	m := map[string]numstat{}
-	for line := range strings.SplitSeq(out, "\n") {
+	for line := range strings.SplitSeq(out, "\x00") {
 		if line == "" {
 			continue
 		}

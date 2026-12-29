@@ -210,6 +210,50 @@ func TestDiscardAgainstRealRepo(t *testing.T) {
 	})
 }
 
+// REGRESSION: from a subdirectory, only the untracked files below it were removed,
+// though the plan listed those of the whole repo.
+func TestDiscardFromASubdirectory(t *testing.T) {
+	t.Parallel()
+	for _, opt := range []Options{{Untracked: true}, {Untracked: true, Ignored: true}} {
+		_, dir := newDirtyRepo(t, func(t *testing.T, dir string) {
+			write(t, dir, "loose.txt", "x\n")
+			write(t, dir, "new/deep/loose.txt", "x\n")
+			write(t, dir, "keep/loose.txt", "x\n")
+			write(t, dir, "ignored_thing", "x\n")
+			write(t, dir, "ignored_dir/x", "x\n")
+		})
+		sub := git.Repo{Dir: filepath.Join(dir, "keep")}
+		plan, err := Scan(sub)
+		require.NoError(t, err)
+		require.NoError(t, plan.Discard(sub, opt))
+		after, err := Scan(sub)
+		require.NoError(t, err)
+		assert.Equal(t, after.Count(opt), 0)
+		assert.Equal(t, len(after.Ignored) == 0, opt.Ignored)
+		_, err = os.Stat(filepath.Join(dir, "new"))
+		assert.That(t, os.IsNotExist(err), "the emptied dir is gone too")
+	}
+}
+
+// REGRESSION: the reset took back an edit of .gitignore, and then the clean removed
+// files that the edit ignored and the plan had promised to keep.
+func TestDiscardGoesByTheIgnoreRulesOfTheScan(t *testing.T) {
+	t.Parallel()
+	repo, dir := newDirtyRepo(t, func(t *testing.T, dir string) {
+		write(t, dir, ".gitignore", baseline[".gitignore"]+"notes.txt\n")
+		write(t, dir, "notes.txt", "x\n")
+		write(t, dir, "loose.txt", "x\n")
+	})
+	plan, err := Scan(repo)
+	require.NoError(t, err)
+	assert.EqualArrays(t, plan.Ignored, []string{"notes.txt"})
+	require.NoError(t, plan.Discard(repo, Options{Tracked: true, Untracked: true}))
+	_, err = os.Stat(filepath.Join(dir, "notes.txt"))
+	assert.NoError(t, err)
+	_, err = os.Stat(filepath.Join(dir, "loose.txt"))
+	assert.That(t, os.IsNotExist(err), "loose.txt is gone")
+}
+
 // The guard exists because a hard reset mid-merge ends the merge rather than
 // merely discarding edits.
 func TestDiscardRefusesDuringRealMerge(t *testing.T) {

@@ -68,6 +68,12 @@ func (r Repo) Run(args ...string) (string, string, error) {
 	return r.run(args...)
 }
 
+// RunRaw is Run with stdout as git wrote it, for -z listings, where a file name
+// can start with a space.
+func (r Repo) RunRaw(args ...string) (string, string, error) {
+	return r.runRead(context.Background(), args...)
+}
+
 // RunWrite is the exported write entry point. Output is captured (not
 // streamed); callers TrimSpace as needed. Use for write invocations that don't
 // need live progress (e.g. branch -d, reset --hard).

@@ -153,7 +153,7 @@ func TestDiscardOptions(t *testing.T) {
 		f := &fakeRepo{}
 		require.NoError(t, full.Discard(f, Options{Untracked: true}))
 		require.Equal(t, len(f.writes), 1)
-		assert.EqualArrays(t, f.writes[0], []string{"clean", "-fd"})
+		assert.EqualArrays(t, f.writes[0], []string{"clean", "-fd", "--", ":/"})
 	})
 
 	t.Run("ignored widens the sweep and implies untracked", func(t *testing.T) {
@@ -162,7 +162,7 @@ func TestDiscardOptions(t *testing.T) {
 		require.Equal(t, len(f.writes), 1)
 		// git has no ignored-only mode, so asking for ignored alone must not
 		// silently skip the sweep it rides on
-		assert.EqualArrays(t, f.writes[0], []string{"clean", "-fd", "-x"})
+		assert.EqualArrays(t, f.writes[0], []string{"clean", "-fd", "-x", "--", ":/"})
 	})
 
 	t.Run("nothing selected runs nothing", func(t *testing.T) {

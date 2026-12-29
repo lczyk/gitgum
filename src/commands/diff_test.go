@@ -328,6 +328,38 @@ func TestDiffCommand_UntrackedSection_TextFile(t *testing.T) {
 	assert.ContainsString(t, out, "(+3,-0)")
 }
 
+// REGRESSION: from a subdirectory, untracked files outside it were left out, and a
+// name that starts with a space was trimmed.
+func TestDiffCommand_UntrackedFromASubdirectory(t *testing.T) {
+	t.Parallel()
+	dir := temp_repo.NewRepo(t)
+	require.NoError(t, os.Mkdir(filepath.Join(dir, "sub"), 0o755))
+	temp_repo.WriteFile(t, dir, "top.txt", "a\nb\n")
+	temp_repo.WriteFile(t, dir, "sub/below.txt", "c\n")
+	show := func(dir string) string {
+		var out strings.Builder
+		cmd := &DiffCommand{cmdIO: cmdIO{Out: &out, Repo: git.Repo{Dir: dir}}}
+		cmd.Args.Level = "untracked"
+		require.NoError(t, cmd.Execute(nil))
+		return out.String()
+	}
+	temp_repo.WriteFile(t, dir, " a.txt", "d\n")
+	assert.ContainsString(t, show(dir), "top.txt")
+	assert.That(t, !strings.Contains(show(dir), "???"), "a file couldn't be read: %s", show(dir))
+	assert.Equal(t, show(filepath.Join(dir, "sub")), show(dir))
+}
+
+// REGRESSION: git quotes a name that contains a quote, and the counts were stored
+// under the quoted name.
+func TestNumstats_QuotedName(t *testing.T) {
+	t.Parallel()
+	dir := temp_repo.NewRepo(t)
+	const name = `a "b".txt`
+	temp_repo.CreateCommit(t, dir, name, "a\n", "chore: add")
+	temp_repo.WriteFile(t, dir, name, "a\nb\n")
+	assert.Equal(t, numstats(git.Repo{Dir: dir})[name], numstat{added: 1})
+}
+
 func TestDiffCommand_UntrackedSection_Binary(t *testing.T) {
 	t.Setenv("NO_COLOR", "1")
 	t.Setenv("FORCE_COLOR", "")

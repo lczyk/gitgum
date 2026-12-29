@@ -138,25 +138,28 @@ func (p Plan) Discard(r Repo, o Options) error {
 	if o.Ignored {
 		o.Untracked = true
 	}
-	if o.Tracked && len(p.Tracked) > 0 {
-		if _, stderr, err := r.RunWrite("reset", "--hard"); err != nil {
-			return fmt.Errorf("discarding tracked changes: %w: %s", err, strings.TrimSpace(stderr))
-		}
-	}
+	// Clean before the reset, which also takes back edits to the ignore rules that
+	// Scan went by.
 	if o.Untracked && (len(p.Untracked) > 0 || len(p.Ignored) > 0) {
 		if _, stderr, err := r.RunWrite(cleanArgs(o.Ignored)...); err != nil {
 			return fmt.Errorf("removing untracked files: %w: %s", err, strings.TrimSpace(stderr))
+		}
+	}
+	if o.Tracked && len(p.Tracked) > 0 {
+		if _, stderr, err := r.RunWrite("reset", "--hard"); err != nil {
+			return fmt.Errorf("discarding tracked changes: %w: %s", err, strings.TrimSpace(stderr))
 		}
 	}
 	return nil
 }
 
 // cleanArgs builds the removal invocation. -x widens the sweep to ignored
-// files; without it they are left alone.
+// files; without it they are left alone. git clean only covers the directory it
+// runs in, so ":/" points it at the whole repo, which is what Scan covers.
 func cleanArgs(ignored bool) []string {
 	args := []string{"clean", "-fd"}
 	if ignored {
 		args = append(args, "-x")
 	}
-	return args
+	return append(args, "--", ":/")
 }

@@ -100,7 +100,7 @@ func TestFlatItems(t *testing.T) {
 }
 
 func TestParseNumstat(t *testing.T) {
-	in := "12\t3\tfoo.go\n0\t5\tbar.go\n-\t-\timg.png\n7\t1\tnested/baz.go\n"
+	in := "12\t3\tfoo.go\x000\t5\tbar.go\x00-\t-\timg.png\x007\t1\tnested/baz.go\x00"
 	got := parseNumstat(in)
 	assert.Equal(t, len(got), 3) // binary line skipped
 	assert.Equal(t, got["foo.go"].added, 12)
