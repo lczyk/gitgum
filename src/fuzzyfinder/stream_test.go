@@ -240,3 +240,13 @@ func TestFind_NoSpinnerForClosedFeed(t *testing.T) {
 	r := <-done
 	require.NoError(t, r.err)
 }
+
+// Regression: a match picked without showing the UI came back with an empty
+// query.
+func TestFind_SelectOneReportsTheQuery(t *testing.T) {
+	feed := ff.NewFeedFrom([]string{"alpha", "beta"})
+	res, err := ff.Find(context.Background(), feed, ff.Opt{SelectOne: true, Query: "bet"})
+	require.NoError(t, err)
+	assert.EqualArrays(t, res.Items, []string{"beta"})
+	assert.Equal(t, res.Query, "bet")
+}

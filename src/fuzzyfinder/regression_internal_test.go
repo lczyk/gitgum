@@ -486,3 +486,25 @@ func TestRegressionPromptMovesByDisplayWidth(t *testing.T) {
 		})
 	}
 }
+
+// Narrowing the list can pull the cursor back to an earlier item, and its row
+// on the page has to follow. Regression: the row was left where it was, so the
+// next page jump landed on the wrong item.
+func TestRegressionCursorRowFollowsAShrinkingList(t *testing.T) {
+	items := make([]string, 30)
+	for i := range items {
+		items[i] = "other"
+		if i < 11 {
+			items[i] = "match"
+		}
+	}
+	f := newDeltaFinder(t, items, false)
+	f.state.pageSize = 9
+	f.state.y, f.state.cursorY = 12, 3
+
+	f.state.input = []rune("match")
+	f.filter()
+
+	assert.Equal(t, f.state.y, 10)
+	assert.Equal(t, f.state.cursorY, 1)
+}

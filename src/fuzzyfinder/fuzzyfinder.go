@@ -422,9 +422,15 @@ func (f *finder) recursorLocked(cur int) {
 		y, _ = slices.BinarySearch(s.matched, cur)
 		y = min(y, n-1)
 	}
-	if y == s.y {
-		return
+	if y != s.y {
+		f.moveCursorLocked(y)
 	}
+}
+
+// moveCursorLocked puts the cursor on match y and re-aligns its row to the page.
+// Caller must hold f.stateMu.
+func (f *finder) moveCursorLocked(y int) {
+	s := &f.state
 	s.y = y
 	if s.pageSize > 0 {
 		s.cursorY = y % s.pageSize
@@ -1072,12 +1078,8 @@ func (f *finder) filterLocked() {
 		return
 	}
 
-	switch {
-	case f.state.cursorY >= len(f.state.matched):
-		f.state.cursorY = len(f.state.matched) - 1
-		f.state.y = len(f.state.matched) - 1
-	case f.state.y >= len(f.state.matched):
-		f.state.y = len(f.state.matched) - 1
+	if last := len(f.state.matched) - 1; f.state.y > last {
+		f.moveCursorLocked(last)
 	}
 }
 
@@ -1109,6 +1111,11 @@ func (f *finder) find(ctx context.Context, feed *Feed, opt Opt) ([]ID, error) {
 	f.multi = opt.Multi
 
 	if opt.SelectOne {
+		// The result reports the query even if the UI never opens.
+		f.stateMu.Lock()
+		f.state.input = []rune(opt.Query)
+		f.stateMu.Unlock()
+
 		// Only a finished stream can show there's exactly one match, so
 		// decide after Close -- and before taking over the terminal, so a
 		// sole match never flashes the UI.

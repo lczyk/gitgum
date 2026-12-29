@@ -4,8 +4,10 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"flag"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/lczyk/assert"
 	"github.com/lczyk/assert/require"
@@ -97,4 +99,30 @@ func TestRun_BadFlag(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	code := run([]string{"--no-such-flag"}, strings.NewReader(""), &stdout, &stderr)
 	assert.Equal(t, code, exitUsage)
+}
+
+// -1 shows nothing until all the input is in, so there is nothing to animate.
+// Regression: every item still waited out the streaming delay.
+func TestRun_SelectOneDoesNotThrottle(t *testing.T) {
+	const items = 200
+	input := strings.Repeat("hay\n", items) + "needle\n"
+	var stdout, stderr bytes.Buffer
+	start := time.Now()
+	code := run([]string{"-1", "-q", "needle"}, strings.NewReader(input), &stdout, &stderr)
+	assert.Equal(t, code, exitOK)
+	assert.Equal(t, stdout.String(), "needle\n")
+	assert.That(t, time.Since(start) < items*streamDelay/2, "took %v", time.Since(start))
+}
+
+// Regression: --ansi was missing from the help.
+func TestUsage_ListsEveryFlag(t *testing.T) {
+	fs := flag.NewFlagSet("", flag.ContinueOnError)
+	defineFlags(fs, &config{})
+	fs.VisitAll(func(f *flag.Flag) {
+		name := "--" + f.Name
+		if len(f.Name) == 1 {
+			name = "-" + f.Name + ", --"
+		}
+		assert.ContainsString(t, usageText, " "+name, "%s is not in the help", name)
+	})
 }

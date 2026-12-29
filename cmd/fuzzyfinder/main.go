@@ -121,7 +121,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	src.Add(first)
 	readErrCh := make(chan error, 1)
 	delay := streamDelay
-	if cfg.fast {
+	// With -1 nothing is shown until the input ends, so there is nothing to animate.
+	if cfg.fast || cfg.opt.SelectOne {
 		delay = 0
 	}
 	go func() { readErrCh <- streamItems(ctx, br, src, delay, !cfg.opt.Ansi) }()
@@ -227,6 +228,17 @@ func parseFlags(args []string, stderr io.Writer) (config, error) {
 	fs.Usage = func() { printUsage(stderr) }
 
 	var cfg config
+	noNegate := defineFlags(fs, &cfg)
+	if err := fs.Parse(args); err != nil {
+		return cfg, err
+	}
+	cfg.opt.Negate = !*noNegate
+	return cfg, nil
+}
+
+// defineFlags adds ff's flags to fs, filling cfg. The value of --no-negate is
+// returned, since cfg holds its opposite.
+func defineFlags(fs *flag.FlagSet, cfg *config) *bool {
 	fs.BoolVar(&cfg.opt.Multi, "m", false, "multi-select (shorthand)")
 	fs.BoolVar(&cfg.opt.Multi, "multi", false, "multi-select")
 	fs.StringVar(&cfg.opt.Query, "q", "", "initial query (shorthand)")
@@ -242,14 +254,7 @@ func parseFlags(args []string, stderr io.Writer) (config, error) {
 	fs.IntVar(&cfg.opt.Height, "height", 0, "occupy only N rows of the terminal instead of fullscreen; preserves prior terminal output above the picker. 0 = fullscreen, N>0 = exact rows, N<0 = terminal_rows + N")
 	fs.BoolVar(&cfg.opt.Ansi, "ansi", false, "render ANSI SGR colour escapes from input items in the picker (default: strip)")
 	fs.StringVar(&cfg.completion, "completion", "", "print shell completion script for the given shell (bash, fish, zsh, or nu) and exit")
-	var noNegate bool
-	fs.BoolVar(&noNegate, "no-negate", false, "disable fzf-style '!foo' negative needles (treat '!' as a literal char)")
-
-	if err := fs.Parse(args); err != nil {
-		return cfg, err
-	}
-	cfg.opt.Negate = !noNegate
-	return cfg, nil
+	return fs.Bool("no-negate", false, "disable fzf-style '!foo' negative needles (treat '!' as a literal char)")
 }
 
 const usageText = `Usage:
@@ -298,6 +303,8 @@ Options:
                          0     fullscreen (default)
                          N>0   exactly N rows
                          N<0   terminal_rows + N
+      --ansi           Render ANSI colour escapes from the input items, and keep
+                       them in the output. By default they are stripped.
       --no-negate      Disable fzf-style negative needles. By default a query
                        word like '!foo' excludes items containing "foo"; with
                        this flag '!' is matched literally.
