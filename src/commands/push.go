@@ -442,10 +442,13 @@ func (p *PushCommand) abortRebase(currentBranch string, rebaseErr error) error {
 // now is the merge's -- the user's were stashed before it began.
 func (p *PushCommand) restoreFailedMerge(currentBranch, before string, mergeErr error) error {
 	tracked, err := p.repo().DirtyTracked()
-	if err != nil || len(tracked) == 0 {
+	if err == nil && len(tracked) == 0 {
 		return mergeErr
 	}
-	if err := p.repo().ResetHard(before); err != nil {
+	if err == nil {
+		err = p.repo().ResetHard(before)
+	}
+	if err != nil {
 		return undoFailed(mergeErr, "restoring the tree failed too (%v): restore it by hand with git reset --hard %s",
 			err, before)
 	}
@@ -461,7 +464,8 @@ func (p *PushCommand) undoRebase(currentBranch, upstream, before, remoteTip stri
 	pushErr = fmt.Errorf("failed to push: %w", pushErr)
 	pushed, err := p.repo().GetCommitHash(git.BranchRev(currentBranch))
 	if err != nil {
-		return pushErr
+		return undoFailed(pushErr, "undoing the rebase failed too (%v): undo it by hand with git reset --keep %s",
+			err, before)
 	}
 	var tip string
 	if remote, branch, ok := strings.Cut(upstream, "/"); ok {
@@ -480,9 +484,8 @@ func (p *PushCommand) undoRebase(currentBranch, upstream, before, remoteTip stri
 		fmt.Fprintf(p.err(), "Undid the rebase: '%s' is back where it was.\n", localRef(currentBranch))
 		return pushErr
 	default:
-		fmt.Fprintf(p.err(), "Couldn't tell whether the push reached '%s', so the rebase stays; to undo it: git reset --keep %s\n",
+		return undoFailed(pushErr, "gg can't tell whether it reached '%s', so the rebase stays: undo it by hand with git reset --keep %s",
 			upstream, before)
-		return pushErr
 	}
 }
 

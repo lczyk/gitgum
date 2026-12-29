@@ -286,3 +286,21 @@ func TestUpstreamShort(t *testing.T) {
 	assert.Equal(t, upstreamShort("origin", "refs/heads/feat/x"), "origin/feat/x")
 	assert.Equal(t, upstreamShort(".", "refs/heads/main"), "local/main")
 }
+
+// REGRESSION: the undo compared the new branch with the remote one, which the pull had
+// just moved, and so left the new branch behind.
+func TestSwitchRemote_NewBranchGoesWithTheCancelledPull(t *testing.T) {
+	dir, remote := temp_repo.NewRepoWithRemote(t)
+	temp_repo.RunGit(t, dir, "push", "-q", "origin", "main:feat")
+	temp_repo.RunGit(t, dir, "fetch", "-q")
+	temp_repo.CreateCommit(t, dir, "a.txt", "a\n", "feat: a")
+	temp_repo.RunGit(t, dir, "push", "-q", "origin", "main")
+	temp_repo.RunGit(t, remote, "update-ref", "refs/heads/feat", "refs/heads/main")
+	s, _, _ := newSwitch(dir, &stubSelector{confirmAnswers: []bool{true}})
+	act, err := s.planRemoteSelection("origin", "feat")
+	require.NoError(t, err)
+	shimGitSubcommand(t, "merge", "kill -INT $PPID; sleep 0.2; exit 130")
+	assert.ErrorIs(t, act(), ui.ErrCancelled)
+	assert.Equal(t, currentBranchIn(t, dir), "main")
+	assert.That(t, !git.Repo{Dir: dir}.BranchExists("feat"), "the new branch is gone again")
+}

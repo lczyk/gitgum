@@ -95,8 +95,13 @@ func (s *SwitchCommand) checkoutStep(branch string) landingStep {
 // it was cut from, so nothing a failed pull may have left on it is lost.
 func (s *SwitchCommand) createStep(branch, remote string) landingStep {
 	start := remote + "/" + branch
+	var startTip string // recorded, since the pull can move start
 	return landingStep{
 		do: func() error {
+			var err error
+			if startTip, err = s.repo().GetCommitHash(start); err != nil {
+				return fmt.Errorf("getting the commit of '%s': %w", start, err)
+			}
 			if err := s.repo().CheckoutNewBranch(branch, start); err != nil {
 				return fmt.Errorf("creating tracking branch: %w", err)
 			}
@@ -105,9 +110,9 @@ func (s *SwitchCommand) createStep(branch, remote string) landingStep {
 		undo: func(cause error) error {
 			tip, err := s.repo().GetCommitHash(git.BranchRev(branch))
 			if err != nil {
-				return cause
+				return undoFailed(cause, "deleting '%s' again failed too (%v)", localRef(branch), err)
 			}
-			if startTip, err := s.repo().GetCommitHash(start); err != nil || tip != startTip {
+			if tip != startTip {
 				return cause
 			}
 			if _, stderr, err := s.repo().RunWrite("branch", "-D", branch); err != nil {

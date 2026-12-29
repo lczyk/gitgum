@@ -106,3 +106,56 @@ func TestPullCommand_UnreadableUndoIsNotACancel(t *testing.T) {
 	cmd := &PullCommand{cmdIO: cmdIO{Out: &strings.Builder{}, Err: &strings.Builder{}, UI: &stubSelector{}, Repo: git.Repo{Dir: dir}}}
 	assert.Error(t, cmd.Execute(nil), "git reset --keep "+head)
 }
+
+// REGRESSION: if gg couldn't read what there was to undo, it reported a plain cancel.
+func TestUnreadableUndoIsNotACancel(t *testing.T) {
+	push := func(dir string) error {
+		return (&PushCommand{cmdIO: cmdIO{Out: &strings.Builder{}, Err: &strings.Builder{},
+			UI: &stubSelector{confirmAnswers: []bool{true}}, Repo: git.Repo{Dir: dir}}}).Execute(nil)
+	}
+	for name, tt := range map[string]struct {
+		cut, read string // the git command that is cut off, and the one that fails from then on
+		setup     func(t *testing.T) string
+		run       func(dir string) error
+		want      string
+	}{
+		"fast-forward": {"merge", "status", func(t *testing.T) string {
+			dir, _, _ := pushRepoWithRemoteAhead(t, "remote.txt", "remote change\n")
+			return dir
+		}, push, "git reset --hard"},
+		"push after a rebase": {"push", "rev-parse", func(t *testing.T) string {
+			dir, _, _ := pushRepoWithRemoteAhead(t, "remote.txt", "remote change\n")
+			temp_repo.CreateCommit(t, dir, "local.txt", "local\n", "feat: local")
+			return dir
+		}, push, "git reset --keep"},
+		"push to a remote that is gone": {"push", "ls-remote", func(t *testing.T) string {
+			dir, _, _ := pushRepoWithRemoteAhead(t, "remote.txt", "remote change\n")
+			temp_repo.CreateCommit(t, dir, "local.txt", "local\n", "feat: local")
+			return dir
+		}, push, "git reset --keep"},
+		"new branch": {"fetch", "rev-parse", func(t *testing.T) string {
+			dir, _ := temp_repo.NewRepoWithRemote(t)
+			temp_repo.RunGit(t, dir, "push", "-q", "origin", "main:feat")
+			temp_repo.RunGit(t, dir, "fetch", "-q")
+			return dir
+		}, func(dir string) error {
+			s := &SwitchCommand{cmdIO: cmdIO{Out: &strings.Builder{}, Err: &strings.Builder{},
+				UI: &stubSelector{confirmAnswers: []bool{true}}, Repo: git.Repo{Dir: dir}}}
+			act, err := s.planRemoteSelection("origin", "feat")
+			if err != nil {
+				return err
+			}
+			return act()
+		}, "'local/feat'"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := tt.setup(t)
+			flag := filepath.Join(t.TempDir(), "cut")
+			shimGitSubcommand(t, tt.read, `if [ -e "`+flag+`" ]; then exit 128; fi`)
+			shimGitSubcommand(t, tt.cut, `touch "`+flag+`"; kill -INT $PPID; sleep 0.2; exit 130`)
+			err := tt.run(dir)
+			assert.Error(t, err, tt.want)
+			assert.That(t, !errors.Is(err, ui.ErrCancelled), "%v", err)
+		})
+	}
+}

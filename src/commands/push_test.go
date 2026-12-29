@@ -1210,7 +1210,7 @@ func TestPushCommand_Diverged_PushOutcomeUnknownKeepsRebase(t *testing.T) {
 
 	err := cmd.Execute(nil)
 	assert.Error(t, err, assert.AnyError, "the push failed")
-	assert.ContainsString(t, errBuf.String(), "git reset --keep "+before)
+	assert.ContainsString(t, err.Error(), "git reset --keep "+before)
 	assert.NotEqual(t, strings.TrimSpace(temp_repo.RunGit(t, dir, "rev-parse", branch)), before)
 }
 
