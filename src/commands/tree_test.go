@@ -13,6 +13,7 @@ import (
 	"github.com/lczyk/assert/require"
 	"github.com/lczyk/gitgum/internal/git"
 	"github.com/lczyk/gitgum/internal/testutil/temp_repo"
+	"github.com/lczyk/gitgum/src/litescreen"
 )
 
 func TestHandleWatchKey(t *testing.T) {
@@ -315,4 +316,26 @@ func TestHandleWatchWheel(t *testing.T) {
 			assert.Equal(t, tail, !tc.scrolled)
 		})
 	}
+}
+
+// Regression: the parts of a joined emoji in a file name or a commit message
+// each took their own columns, which pushed the rest of the line off.
+func TestRegressionWatchLinesKeepClustersWhole(t *testing.T) {
+	const astronaut = "\U0001F469\u200d\U0001F680"
+	var out bytes.Buffer
+	scr, err := litescreen.NewWithOptions(litescreen.Options{Out: &out, Size: func() (int, int) { return 6, 3 }})
+	assert.NoError(t, err)
+	assert.NoError(t, scr.Init())
+	defer scr.Fini()
+
+	writePlain(scr, 0, 0, "a"+astronaut+"b", tcell.StyleDefault, 6, 3)
+	writeAnsi(scr, 0, 1, "\x1b[1ma"+astronaut+"b", tcell.StyleDefault, 6, 3)
+	drawTruncIndicator(scr, 2, []string{"ab" + astronaut + "cd"}, 6, 3) // just fits
+	out.Reset()
+	scr.Show()
+	for _, row := range []string{"1", "2"} {
+		assert.ContainsString(t, out.String(), "\x1b["+row+";2H"+astronaut)
+		assert.ContainsString(t, out.String(), "\x1b["+row+";4Hb")
+	}
+	assert.That(t, !strings.Contains(out.String(), ">"), "the line fits: %q", out.String())
 }

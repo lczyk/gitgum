@@ -12,7 +12,7 @@ import (
 	"github.com/gdamore/tcell/v2"
 	"github.com/lczyk/gitgum/src/litescreen"
 	"github.com/lczyk/gitgum/src/litescreen/ansi"
-	"github.com/mattn/go-runewidth"
+	"github.com/lczyk/gitgum/src/litescreen/grapheme"
 )
 
 type TreeCommand struct {
@@ -210,15 +210,15 @@ func writePlain(scr *litescreen.Screen, x0, y int, s string, style tcell.Style, 
 		return
 	}
 	x := x0
-	for _, r := range s {
+	for cluster, width := range grapheme.All(s) {
 		if x >= w {
 			break
 		}
-		width := runewidth.RuneWidth(r)
+		r, combc := grapheme.Split(cluster)
 		if width == 0 && !unicode.IsControl(r) {
 			continue
 		}
-		scr.SetContent(x, y, r, nil, style)
+		scr.SetContent(x, y, r, combc, style)
 		x += max(width, 1)
 	}
 }
@@ -235,8 +235,8 @@ func drawTruncIndicator(scr *litescreen.Screen, row int, lines []string, w, h in
 		// the furthest column written, not where the line ends: a crlf file's
 		// trailing \r puts that back at 0
 		width := 0
-		measure := func(x, _ int, r rune, _ tcell.Style) {
-			width = max(width, x+max(runewidth.RuneWidth(r), 1))
+		measure := func(x, _ int, r rune, combc []rune, _ tcell.Style) {
+			width = max(width, x+max(grapheme.CellWidth(r, combc), 1))
 		}
 		ansi.WriteToScreen(measure, 0, 0, line, tcell.StyleDefault)
 		if width > w {
@@ -251,11 +251,11 @@ func drawTruncIndicator(scr *litescreen.Screen, row int, lines []string, w, h in
 // starting at (x0, y0), advancing newline-by-newline. Lines that exceed
 // terminal width or height are clipped.
 func writeAnsi(scr *litescreen.Screen, x0, y0 int, s string, base tcell.Style, w, h int) {
-	set := func(x, y int, r rune, style tcell.Style) {
+	set := func(x, y int, r rune, combc []rune, style tcell.Style) {
 		if y < 0 || y >= h || x < 0 || x >= w {
 			return
 		}
-		scr.SetContent(x, y, r, nil, style)
+		scr.SetContent(x, y, r, combc, style)
 	}
 	ansi.WriteToScreen(set, x0, y0, s, base)
 }

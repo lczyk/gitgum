@@ -7,7 +7,7 @@ import (
 
 	"github.com/gdamore/tcell/v2"
 	"github.com/lczyk/gitgum/src/litescreen/ansi"
-	"github.com/mattn/go-runewidth"
+	"github.com/lczyk/gitgum/src/litescreen/grapheme"
 )
 
 // FuzzParseConsistency pins the invariants the three entry points share: Parse,
@@ -54,17 +54,19 @@ func FuzzParseConsistency(f *testing.F) {
 			}
 		}
 
-		set := 0
-		ansi.WriteToScreen(func(int, int, rune, tcell.Style) { set++ }, 0, 0, s, base)
-		moves := strings.Count(stripped, "\n") + strings.Count(stripped, "\r")
-		dropped := 0
-		for _, r := range runes {
-			if r.R >= 0x20 && r.R != 0x7f && runewidth.RuneWidth(r.R) == 0 {
-				dropped++
+		var kept strings.Builder
+		ansi.WriteToScreen(func(_, _ int, r rune, rest []rune, _ tcell.Style) {
+			kept.WriteRune(r)
+			kept.WriteString(string(rest))
+		}, 0, 0, s, base)
+		var want strings.Builder
+		for c, w := range grapheme.All(stripped) {
+			if w > 0 || c[0] < 0x20 && strings.Trim(c, "\r\n") != "" || c[0] == 0x7f {
+				want.WriteString(c)
 			}
 		}
-		if set+moves+dropped != len(runes) {
-			t.Fatalf("WriteToScreen set %d cells + %d moves + %d dropped, Parse has %d runes, for %q", set, moves, dropped, len(runes), s)
+		if kept.String() != want.String() {
+			t.Fatalf("WriteToScreen drew %q, want %q, for %q", kept.String(), want.String(), s)
 		}
 	})
 }

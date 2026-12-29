@@ -101,7 +101,7 @@ func TestRegressionPrivateMarkerCSINotSGR(t *testing.T) {
 // landed in its second half and never reached the terminal.
 func TestRegressionWriteToScreenWideRunesTakeTwoColumns(t *testing.T) {
 	cols := map[rune]int{}
-	set := func(x, _ int, r rune, _ tcell.Style) { cols[r] = x }
+	set := func(x, _ int, r rune, _ []rune, _ tcell.Style) { cols[r] = x }
 
 	endX, _ := ansi.WriteToScreen(set, 1, 0, "\u65e5\u672ca", tcell.StyleDefault)
 
@@ -111,14 +111,13 @@ func TestRegressionWriteToScreenWideRunesTakeTwoColumns(t *testing.T) {
 	assert.Equal(t, endX, 6)
 }
 
-// A combining mark has no column of its own and set takes no combining runes,
-// so it is dropped. Regression: it took a column, which showed as a gap.
-// Control runes such as tab keep their one blank column.
+// A combining mark has no column of its own. Regression: it took one, which
+// showed as a gap. Control runes such as tab keep their one blank column.
 func TestRegressionWriteToScreenZeroWidthRunes(t *testing.T) {
 	var got []rune
-	set := func(_, _ int, r rune, _ tcell.Style) { got = append(got, r) }
+	set := func(_, _ int, r rune, _ []rune, _ tcell.Style) { got = append(got, r) }
 
-	endX, _ := ansi.WriteToScreen(set, 0, 0, "e\u0301x\ty", tcell.StyleDefault)
+	endX, _ := ansi.WriteToScreen(set, 0, 0, "e\u0301x\ty\u200b", tcell.StyleDefault)
 
 	assert.EqualArrays(t, got, []rune("ex\ty"))
 	assert.Equal(t, endX, 4)

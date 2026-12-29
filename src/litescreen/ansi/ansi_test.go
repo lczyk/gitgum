@@ -130,7 +130,7 @@ func TestWriteToScreen_Layout(t *testing.T) {
 		r    rune
 	}
 	var cells []cell
-	set := func(x, y int, r rune, _ tcell.Style) {
+	set := func(x, y int, r rune, _ []rune, _ tcell.Style) {
 		cells = append(cells, cell{x, y, r})
 	}
 	endX, endY := ansi.WriteToScreen(set, 2, 5, "ab\ncd", tcell.StyleDefault)
@@ -145,7 +145,7 @@ func TestWriteToScreen_Layout(t *testing.T) {
 
 func TestWriteToScreen_StripsAnsi(t *testing.T) {
 	var sb strings.Builder
-	set := func(_, _ int, r rune, _ tcell.Style) { sb.WriteRune(r) }
+	set := func(_, _ int, r rune, _ []rune, _ tcell.Style) { sb.WriteRune(r) }
 	ansi.WriteToScreen(set, 0, 0, "\x1b[31mhello\x1b[0m", tcell.StyleDefault)
 	assert.Equal(t, sb.String(), "hello")
 }
@@ -337,4 +337,31 @@ func TestParse_MalformedCSI_NoFinalByte(t *testing.T) {
 	got := ansi.Parse("a\x1b[31", tcell.StyleDefault)
 	assert.Equal(t, len(got), 1)
 	assert.Equal(t, got[0].R, 'a')
+}
+
+// A cluster lands in one piece and in the style of its first rune, even when an
+// escape sequence splits it.
+func TestWriteToScreen_Clusters(t *testing.T) {
+	type cell struct {
+		x, y int
+		text string
+		bold bool
+	}
+	var got []cell
+	set := func(x, y int, r rune, rest []rune, st tcell.Style) {
+		_, _, attr := st.Decompose()
+		got = append(got, cell{x, y, string(r) + string(rest), attr&tcell.AttrBold != 0})
+	}
+	endX, endY := ansi.WriteToScreen(set, 1, 0,
+		"\x1b[1me\u0301\U0001F469\x1b[m\u200d\U0001F680x\r\n\U0001F1EC\U0001F1E7\u2764\ufe0f!", tcell.StyleDefault)
+	assert.EqualArrays(t, got, []cell{
+		{1, 0, "e\u0301", true},
+		{2, 0, "\U0001F469\u200d\U0001F680", true},
+		{4, 0, "x", false},
+		{1, 1, "\U0001F1EC\U0001F1E7", false},
+		{3, 1, "\u2764\ufe0f", false},
+		{5, 1, "!", false},
+	})
+	assert.Equal(t, endX, 6)
+	assert.Equal(t, endY, 1)
 }

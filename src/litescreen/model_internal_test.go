@@ -3,9 +3,11 @@ package litescreen
 // A property test for flushTo: random back buffers, flushed frame after
 // frame into a small terminal model, must leave the model showing exactly
 // what the back buffer says. The model implements only what flushTo emits
-// (absolute cursor moves, SGR it ignores, rune writes) plus the one piece of
-// terminal behaviour the diff has to respect: overwriting either half of a
-// double-width rune blanks both halves.
+// (absolute cursor moves, SGR it ignores, text) plus the terminal behaviour the
+// diff has to respect: overwriting either half of a double-width character
+// blanks both halves, and not every terminal draws a cluster of several runes
+// as one character. On a terminal that draws them rune by rune, only the cells
+// outside such clusters have to match.
 
 import (
 	"math/rand/v2"
@@ -17,25 +19,27 @@ import (
 
 	"github.com/lczyk/assert"
 	"github.com/lczyk/assert/require"
+	"github.com/lczyk/gitgum/src/litescreen/grapheme"
 	"github.com/mattn/go-runewidth"
 )
 
-// phantom marks the right half of a wide rune in the model and in the
+// phantom marks the right half of a wide character in the model and in the
 // expected grid.
-const phantom = rune(-2)
+const phantom = "phantom"
 
 type vt struct {
 	w, h   int
-	cells  [][]rune
+	joins  bool // draws a cluster as one character, rather than rune by rune
+	cells  [][]string
 	cx, cy int
 }
 
-func newVT(w, h int) *vt {
-	v := &vt{w: w, h: h, cells: make([][]rune, h)}
+func newVT(w, h int, joins bool) *vt {
+	v := &vt{w: w, h: h, joins: joins, cells: make([][]string, h)}
 	for y := range v.cells {
-		v.cells[y] = make([]rune, w)
+		v.cells[y] = make([]string, w)
 		for x := range v.cells[y] {
-			v.cells[y][x] = ' '
+			v.cells[y][x] = " "
 		}
 	}
 	return v
@@ -71,93 +75,144 @@ func (v *vt) apply(t *testing.T, out []byte) {
 			i = j + 1
 			continue
 		}
-		r, sz := utf8.DecodeRune(out[i:])
-		require.That(t, r != utf8.RuneError, "bad utf-8 at %d in %q", i, out)
-		v.put(t, r)
-		i += sz
+		text, _, _ := strings.Cut(string(out[i:]), "\x1b")
+		require.That(t, utf8.ValidString(text), "bad utf-8 at %d in %q", i, out)
+		i += len(text)
+		if v.joins {
+			for cluster, w := range grapheme.All(text) {
+				v.put(t, cluster, w)
+			}
+			continue
+		}
+		for _, r := range text {
+			w := runewidth.RuneWidth(r)
+			if r == '\ufe0f' {
+				w = 1 // widens the narrow character before it
+			}
+			if w > 0 {
+				v.put(t, string(r), w)
+			}
+		}
 	}
 }
 
-// put writes a rune at the cursor with auto-wrap off: the cursor never
+// A terminal that draws a cluster in one column must not show what was in the
+// second one before.
+func TestFramebuf_BlanksBeforeAWideCluster(t *testing.T) {
+	f := &framebuf{}
+	f.resize(4, 1)
+	f.set(0, 0, liteCell{mainc: '\u2764', combc: []rune{'\ufe0f'}})
+	out := string(f.flush(0, -1, -1, false))
+	assert.ContainsString(t, out, "\x1b[1;1H\x1b[m  \x1b[1;1H\u2764\ufe0f")
+}
+
+// put writes a character at the cursor with auto-wrap off: the cursor never
 // leaves the last column.
-func (v *vt) put(t *testing.T, r rune) {
+func (v *vt) put(t *testing.T, s string, w int) {
 	t.Helper()
-	w := runewidth.RuneWidth(r)
-	require.That(t, w == 1 || w == 2, "model only handles 1- and 2-column runes, got %q", r)
+	require.That(t, w == 1 || w == 2, "model only handles 1 and 2 columns, got %q", s)
 	row := v.cells[v.cy]
 	v.erase(row, v.cx)
 	if w == 2 {
-		require.That(t, v.cx+1 < v.w, "wide rune emitted in the last column")
+		if v.cx+1 == v.w {
+			// Only a later rune of a cluster can end up in the last column, on
+			// a terminal that doesn't join them.
+			require.That(t, !v.joins, "wide character emitted in the last column")
+			return
+		}
 		v.erase(row, v.cx+1)
-		row[v.cx], row[v.cx+1] = r, phantom
+		row[v.cx], row[v.cx+1] = s, phantom
 		v.cx = min(v.cx+2, v.w-1)
 		return
 	}
-	row[v.cx] = r
+	row[v.cx] = s
 	v.cx = min(v.cx+1, v.w-1)
 }
 
-// erase blanks the cell at x and, if it is half of a wide rune, the other half.
-func (v *vt) erase(row []rune, x int) {
+// erase blanks the cell at x and, if it is half of a wide character, the
+// other half.
+func (v *vt) erase(row []string, x int) {
 	switch {
 	case row[x] == phantom:
-		row[x-1], row[x] = ' ', ' '
+		row[x-1], row[x] = " ", " "
 	case x+1 < len(row) && row[x+1] == phantom:
-		row[x], row[x+1] = ' ', ' '
+		row[x], row[x+1] = " ", " "
 	default:
-		row[x] = ' '
+		row[x] = " "
 	}
 }
 
-// expectedRow renders a back-buffer row the way flushTo promises to: control
-// and zero runes blank, a wide rune in the last column blank, a wide rune
-// elsewhere followed by its phantom (whatever the caller put there).
-func expectedRow(fb *framebuf, y int) []rune {
-	row := make([]rune, fb.width)
+// expectedRow renders a back-buffer row the way flushTo promises to: controls
+// and zero-width cells blank, a wide character in the last column blank, a wide
+// one elsewhere followed by its phantom (whatever the caller put there).
+func expectedRow(fb *framebuf, y int) []string {
+	row := make([]string, fb.width)
 	for x := 0; x < fb.width; x++ {
-		r := fb.back[y][x].mainc
-		if r < 0x20 || r == 0x7f || runewidth.RuneWidth(r) == 0 {
-			r = ' '
-		}
-		if runewidth.RuneWidth(r) > 1 {
-			if x == fb.width-1 {
-				row[x] = ' '
-				continue
-			}
-			row[x], row[x+1] = r, phantom
+		c := fb.back[y][x]
+		w := grapheme.CellWidth(c.mainc, c.combc)
+		switch {
+		case w == 0 || w == 2 && x == fb.width-1:
+			row[x] = " "
+		case w == 2:
+			row[x], row[x+1] = string(c.mainc)+string(c.combc), phantom
 			x++
-			continue
+		default:
+			row[x] = string(c.mainc) + string(c.combc)
 		}
-		row[x] = r
 	}
 	return row
 }
 
 func TestFramebuf_FlushMatchesTerminalModel(t *testing.T) {
 	const w, h, frames = 12, 3, 3000
-	alphabet := []rune{' ', ' ', 'a', 'b', 0x65e5, 0x3042, 0x1b, 0, '\t', 0x0301, 0x200b}
-	rng := rand.New(rand.NewPCG(7, 11))
+	alphabet := []string{
+		" ", " ", "a", "b", "\u65e5", "\u3042", "\x1b", "\x00", "\t", "\u0301", "\u200b",
+		"e\u0301", "\u2764\ufe0f", "\U0001F469\u200d\U0001F680", "\U0001F44D\U0001F3FD",
+		"\u2764\ufe0f\u200d\U0001F525", "\U0001F1EC\U0001F1E7", "\U0001F468\u200d\U0001F469\u200d\U0001F467",
+	}
+	for _, joins := range []bool{true, false} {
+		t.Run(map[bool]string{true: "joins clusters", false: "draws them apart"}[joins], func(t *testing.T) {
+			rng := rand.New(rand.NewPCG(7, 11))
+			fb := newFramebuf(w, h)
+			term := newVT(w, h, joins)
+			for frame := range frames {
+				if rng.IntN(3) == 0 {
+					fb.clear()
+				}
+				for range rng.IntN(2 * w) {
+					mainc, combc := grapheme.Split(alphabet[rng.IntN(len(alphabet))])
+					fb.set(rng.IntN(w), rng.IntN(h), liteCell{mainc: mainc, combc: combc})
+				}
+				if rng.IntN(10) == 0 {
+					fb.invalidate()
+				}
+				term.apply(t, fb.flush(0, rng.IntN(w), rng.IntN(h), rng.IntN(2) == 0))
+				for y := range h {
+					want, got := expectedRow(fb, y), slices.Clone(term.cells[y])
+					if !joins {
+						blankJoined(want, got)
+					}
+					assert.That(t, slices.Equal(got, want), "frame %d row %d: model %q vs back %q", frame, y, got, want)
+				}
+				if t.Failed() {
+					return
+				}
+			}
+		})
+	}
+}
 
-	fb := newFramebuf(w, h)
-	term := newVT(w, h)
-	for frame := range frames {
-		if rng.IntN(3) == 0 {
-			fb.clear()
+// blankJoined clears the cells of every cluster of several runes from both
+// rows. A terminal that draws them apart can't show those right, but nothing
+// else may be off.
+func blankJoined(want, got []string) {
+	for x, s := range want {
+		if utf8.RuneCountInString(s) == 1 || s == phantom {
+			continue
 		}
-		for range rng.IntN(2 * w) {
-			r := alphabet[rng.IntN(len(alphabet))]
-			fb.set(rng.IntN(w), rng.IntN(h), liteCell{mainc: r})
-		}
-		if rng.IntN(10) == 0 {
-			fb.invalidate()
-		}
-		term.apply(t, fb.flush(0, rng.IntN(w), rng.IntN(h), rng.IntN(2) == 0))
-		for y := range h {
-			want := expectedRow(fb, y)
-			assert.That(t, slices.Equal(term.cells[y], want), "frame %d row %d: model %q vs back %q", frame, y, term.cells[y], want)
-		}
-		if t.Failed() {
-			return
+		want[x], got[x] = "", ""
+		if x+1 < len(want) && want[x+1] == phantom {
+			want[x+1], got[x+1] = "", ""
 		}
 	}
 }

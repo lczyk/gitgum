@@ -19,7 +19,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/gdamore/tcell/v2"
-	"github.com/mattn/go-runewidth"
+	"github.com/lczyk/gitgum/src/litescreen/grapheme"
 )
 
 // StyledRune is a rune with its computed style after SGR application.
@@ -85,32 +85,36 @@ func StyleAt(spans []StyleSpan, i int, base tcell.Style) tcell.Style {
 	return spans[k-1].Style
 }
 
-// WriteToScreen feeds runes from s into set, starting at (x0, y) and
-// advancing rightwards by each rune's display width. Newlines (\n) move to
-// (x0, y+1). Carriage returns (\r) reset column to x0 without changing row.
-// Other C0 controls and DEL take one column. Zero-width runes (combining
-// marks, joiners, C1 controls) have no column of their own and are dropped.
-// Returns the final cursor position after the last rune.
-func WriteToScreen(set func(x, y int, r rune, style tcell.Style), x0, y int, s string, base tcell.Style) (int, int) {
+// WriteToScreen feeds the characters of s into set, which can be a screen's
+// SetContent, starting at (x0, y) and advancing rightwards by the width of
+// each. A cluster of several runes goes in one call, in the style of its first
+// rune. Newlines (\n) move to (x0, y+1). Carriage returns (\r) reset column to
+// x0 without changing row. Other C0 controls and DEL take one column. What has
+// no width (C1 controls, marks with nothing to sit on) is dropped.
+// Returns the final cursor position after the last character.
+func WriteToScreen(set func(x, y int, mainc rune, combc []rune, style tcell.Style), x0, y int, s string, base tcell.Style) (int, int) {
 	x := x0
-	walk(s, base, func(r rune, st tcell.Style) {
-		switch r {
-		case '\n':
+	spans := ParseStyles(s, base)
+	i := 0 // rune index of the cluster
+	for cluster, w := range grapheme.All(Strip(s)) {
+		switch cluster {
+		case "\r\n", "\n":
 			x = x0
 			y++
-		case '\r':
+		case "\r":
 			x = x0
 		default:
-			w := runewidth.RuneWidth(r)
-			if r < 0x20 || r == 0x7f {
+			if c := cluster[0]; c < 0x20 || c == 0x7f {
 				w = 1
 			}
 			if w > 0 {
-				set(x, y, r, st)
+				mainc, combc := grapheme.Split(cluster)
+				set(x, y, mainc, combc, StyleAt(spans, i, base))
 				x += w
 			}
 		}
-	})
+		i += utf8.RuneCountInString(cluster)
+	}
 	return x, y
 }
 

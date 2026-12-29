@@ -15,12 +15,13 @@ import (
 	"sync/atomic"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/gdamore/tcell/v2"
 	"github.com/lczyk/gitgum/src/fuzzyfinder/matching"
 	"github.com/lczyk/gitgum/src/litescreen"
 	"github.com/lczyk/gitgum/src/litescreen/ansi"
-	runewidth "github.com/mattn/go-runewidth"
+	"github.com/lczyk/gitgum/src/litescreen/grapheme"
 )
 
 var (
@@ -62,9 +63,6 @@ type state struct {
 
 	// x is the current index of the prompt line.
 	x int
-	// cursorX is the position of prompt line.
-	// Note that cursorX is the actual width of input runes.
-	cursorX int
 
 	// The current index of filtered items (matched).
 	// The initial value is 0.
@@ -253,7 +251,6 @@ func (f *finder) initFinder(entries []entry, opt Opt) error {
 
 	if opt.Query != "" {
 		f.state.input = []rune(opt.Query)
-		f.state.cursorX = runewidth.StringWidth(opt.Query)
 		f.state.x = len(f.state.input)
 		f.filter()
 	}
@@ -491,10 +488,10 @@ func (f *finder) _draw() {
 	offset := 1
 	var w int
 	if len(f.opt.Header) > 0 {
-		for _, r := range runewidth.Truncate(f.opt.Header, maxWidth-2, "..") {
+		for cluster, cw := range grapheme.All(grapheme.Truncate(f.opt.Header, maxWidth-2, "..")) {
 			style := tcell.StyleDefault.Foreground(tcell.ColorGreen).Background(tcell.ColorDefault)
-			f.term.SetContent(2+w, rowAt(offset), r, nil, style)
-			w += runewidth.RuneWidth(r)
+			f.setCluster(2+w, rowAt(offset), cluster, style)
+			w += cw
 		}
 		offset++
 	}
@@ -556,18 +553,18 @@ func (f *finder) _draw() {
 		f.term.SetContent(col, promptRow, spinner[f.state.spin%len(spinner)], nil, grey)
 	}
 	promptCol := col + numberPromptGap
-	for _, r := range f.opt.Prompt {
-		width := runewidth.RuneWidth(r)
-		if width == 0 && !unicode.IsControl(r) {
+	for cluster, cw := range grapheme.All(f.opt.Prompt) {
+		if r, _ := grapheme.Split(cluster); cw == 0 && !unicode.IsControl(r) {
 			continue
 		}
 		style := tcell.StyleDefault.Foreground(tcell.ColorBlue).Background(tcell.ColorDefault)
-		f.term.SetContent(promptCol, promptRow, r, nil, style)
-		promptCol += max(width, 1)
+		f.setCluster(promptCol, promptRow, cluster, style)
+		promptCol += max(cw, 1)
 	}
 	w = 0
 	negMask := negRuneMask(f.state.input, f.negate())
-	for i, r := range f.state.input {
+	i := 0 // rune index of the cluster
+	for cluster, cw := range grapheme.All(string(f.state.input)) {
 		style := tcell.StyleDefault.Foreground(tcell.ColorDefault).Background(tcell.ColorDefault).Bold(true)
 		if negMask != nil && negMask[i] {
 			// Visual feedback that this term is negated. Red when colour is
@@ -579,10 +576,11 @@ func (f *finder) _draw() {
 				style = style.Foreground(tcell.ColorRed)
 			}
 		}
-		f.term.SetContent(promptCol+w, promptRow, r, nil, style)
-		w += runewidth.RuneWidth(r)
+		f.setCluster(promptCol+w, promptRow, cluster, style)
+		w += cw
+		i += utf8.RuneCountInString(cluster)
 	}
-	f.term.ShowCursor(promptCol+f.state.cursorX, promptRow)
+	f.term.ShowCursor(promptCol+grapheme.Width(string(f.state.input[:f.state.x])), promptRow)
 
 	// Item lines: i=0 is the row closest to the prompt.
 	matched := f.state.matched[topIdx:]
@@ -608,7 +606,6 @@ func (f *finder) _draw() {
 
 		// Compute positions to highlight for multi-word matching
 		var highlightPositions map[int]bool
-		itemRunes := []rune(f.state.items[m])
 		lowerItemRunes := []rune(strings.ToLower(f.state.items[m]))
 		for _, word := range words {
 			lowerWord := strings.ToLower(word)
@@ -644,9 +641,14 @@ func (f *finder) _draw() {
 		unsel := f.unselectableLocked(m)
 
 		w := 2
-		for j, r := range itemRunes {
+		j := 0 // rune index of the cluster
+		for cluster, cw := range grapheme.All(f.state.items[m]) {
 			style := ansi.StyleAt(styled, j, plain)
-			hasHighlighted := highlightPositions[j]
+			hasHighlighted := false
+			for range cluster {
+				hasHighlighted = hasHighlighted || highlightPositions[j]
+				j++
+			}
 			if hasHighlighted {
 				style = tcell.StyleDefault.Foreground(tcell.ColorGreen).Background(tcell.ColorDefault)
 			}
@@ -660,14 +662,13 @@ func (f *finder) _draw() {
 				style = style.Dim(true)
 			}
 
-			rw := runewidth.RuneWidth(r)
-			if w+rw+2 > maxWidth {
+			if w+cw+2 > maxWidth {
 				f.term.SetContent(w, row, '.', nil, style)
 				f.term.SetContent(w+1, row, '.', nil, style)
 				break
 			}
-			f.term.SetContent(w, row, r, nil, style)
-			w += rw
+			f.setCluster(w, row, cluster, style)
+			w += cw
 		}
 	}
 
@@ -703,6 +704,40 @@ func (f *finder) _draw() {
 			}
 		}
 	}
+}
+
+func (f *finder) setCluster(x, y int, cluster string, style tcell.Style) {
+	mainc, combc := grapheme.Split(cluster)
+	f.term.SetContent(x, y, mainc, combc, style)
+}
+
+// firstClusterLen returns how many runes the first grapheme cluster of input
+// has, 0 when it is empty.
+func firstClusterLen(input []rune) int {
+	for cluster := range grapheme.All(string(input)) {
+		return utf8.RuneCountInString(cluster)
+	}
+	return 0
+}
+
+func lastClusterLen(input []rune) int {
+	n := 0
+	for cluster := range grapheme.All(string(input)) {
+		n = utf8.RuneCountInString(cluster)
+	}
+	return n
+}
+
+// clusterEnd returns the end of the cluster that the rune before x is in.
+func clusterEnd(input []rune, x int) int {
+	end := 0
+	for cluster := range grapheme.All(string(input)) {
+		if end >= x {
+			break
+		}
+		end += utf8.RuneCountInString(cluster)
+	}
+	return end
 }
 
 func (f *finder) draw(d time.Duration) {
@@ -825,41 +860,22 @@ func (f *finder) readKey(ctx context.Context) error {
 		case tcell.KeyEsc, tcell.KeyCtrlC, tcell.KeyCtrlD:
 			return ErrAbort
 		case tcell.KeyBackspace, tcell.KeyBackspace2:
-			if len(f.state.input) == 0 {
-				return nil
-			}
-			if f.state.x == 0 {
-				return nil
-			}
 			x := f.state.x
-			f.state.cursorX -= runewidth.RuneWidth(f.state.input[x-1])
-			f.state.x--
-			f.state.input = append(f.state.input[:x-1], f.state.input[x:]...)
+			f.state.x -= lastClusterLen(f.state.input[:x])
+			f.state.input = append(f.state.input[:f.state.x], f.state.input[x:]...)
 		case tcell.KeyDelete:
-			if f.state.x == len(f.state.input) {
-				return nil
-			}
 			x := f.state.x
-
-			f.state.input = append(f.state.input[:x], f.state.input[x+1:]...)
+			f.state.input = append(f.state.input[:x], f.state.input[x+firstClusterLen(f.state.input[x:]):]...)
 		case tcell.KeyEnter:
 			f.filterLocked()
 			return errEntered
 		case tcell.KeyLeft:
-			if f.state.x > 0 {
-				f.state.cursorX -= runewidth.RuneWidth(f.state.input[f.state.x-1])
-				f.state.x--
-			}
+			f.state.x -= lastClusterLen(f.state.input[:f.state.x])
 		case tcell.KeyRight:
-			if f.state.x < len(f.state.input) {
-				f.state.cursorX += runewidth.RuneWidth(f.state.input[f.state.x])
-				f.state.x++
-			}
+			f.state.x += firstClusterLen(f.state.input[f.state.x:])
 		case tcell.KeyCtrlA, tcell.KeyHome:
-			f.state.cursorX = 0
 			f.state.x = 0
 		case tcell.KeyCtrlE, tcell.KeyEnd:
-			f.state.cursorX = runewidth.StringWidth(string(f.state.input))
 			f.state.x = len(f.state.input)
 		case tcell.KeyCtrlW:
 			// Kill the word before the cursor: skip back over trailing
@@ -878,11 +894,9 @@ func (f *finder) readKey(ctx context.Context) error {
 				return nil // nothing before the cursor to kill
 			}
 			f.state.input = append(f.state.input[:start], f.state.input[x:]...)
-			f.state.cursorX = runewidth.StringWidth(string(f.state.input[:start]))
 			f.state.x = start
 		case tcell.KeyCtrlU:
 			f.state.input = f.state.input[f.state.x:]
-			f.state.cursorX = 0
 			f.state.x = 0
 		case tcell.KeyUp, tcell.KeyCtrlK, tcell.KeyCtrlP:
 			f.filterLocked()
@@ -946,16 +960,14 @@ func (f *finder) readKey(ctx context.Context) error {
 			if e.Key() == tcell.KeyRune && e.Modifiers()&^tcell.ModShift == 0 && e.Rune() != 0 {
 				width, _ := f.term.Size()
 				maxLineWidth := width - 2 - 1
-				// Measure display columns, not rune count -- wide (CJK) runes
-				// take two columns each, so a rune-count cap lets them overflow.
-				if runewidth.StringWidth(string(f.state.input))+runewidth.RuneWidth(e.Rune()) > maxLineWidth {
+				// Measure the columns of the result: a wide (CJK) rune takes two,
+				// and one that joins the cluster before it can take none.
+				input := slices.Insert(slices.Clone(f.state.input), f.state.x, e.Rune())
+				if grapheme.Width(string(input)) > maxLineWidth {
 					return nil
 				}
-
-				x := f.state.x
-				f.state.input = append(f.state.input[:x], append([]rune{e.Rune()}, f.state.input[x:]...)...)
-				f.state.cursorX += runewidth.RuneWidth(e.Rune())
-				f.state.x++
+				f.state.input = input
+				f.state.x = clusterEnd(input, f.state.x+1)
 			}
 		}
 	case *tcell.EventMouse:
@@ -977,15 +989,12 @@ func (f *finder) readKey(ctx context.Context) error {
 		maxLineWidth := width - 2 - 1
 		if maxLineWidth < 0 {
 			f.state.input = nil
-			f.state.cursorX = 0
 			f.state.x = 0
-		} else if runewidth.StringWidth(string(f.state.input)) > maxLineWidth {
+		} else if grapheme.Width(string(f.state.input)) > maxLineWidth {
 			// Shrunk below the query width: truncate by display columns so wide
 			// runes don't push the visible line past the new edge.
-			trunc := []rune(runewidth.Truncate(string(f.state.input), maxLineWidth, ""))
-			f.state.input = trunc
-			f.state.cursorX = runewidth.StringWidth(string(trunc))
-			f.state.x = len(trunc)
+			f.state.input = []rune(grapheme.Truncate(string(f.state.input), maxLineWidth, ""))
+			f.state.x = len(f.state.input)
 		}
 	}
 	return nil

@@ -453,7 +453,7 @@ func TestRegressionDeltaMatchesTheListItJoins(t *testing.T) {
 	assert.EqualArrays(t, f.state.matched, []int{0})
 }
 
-// A wide rune in the prompt fills two columns and a variation selector none.
+// A wide rune in the prompt fills two columns and a zero-width space none.
 // Regression: the prompt moved one column per rune, so the rune after a wide
 // one was lost and the query started inside the prompt.
 func TestRegressionPromptMovesByDisplayWidth(t *testing.T) {
@@ -462,7 +462,7 @@ func TestRegressionPromptMovesByDisplayWidth(t *testing.T) {
 		xAt, queryAt  int
 	}{
 		"wide":       {"\u65e5", "\u65e5x> ", 2, 5},
-		"zero width": {"#", "#\ufe0fx> ", 1, 4},
+		"zero width": {"#", "#\u200bx> ", 1, 4},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {

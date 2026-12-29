@@ -34,10 +34,12 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/gdamore/tcell/v2"
 	"github.com/lczyk/gitgum/src/litescreen/ansi"
+	"github.com/lczyk/gitgum/src/litescreen/grapheme"
 	"github.com/mattn/go-runewidth"
 	"golang.org/x/sys/unix"
 	"golang.org/x/term"
@@ -560,11 +562,24 @@ const (
 	endFrame   = "\x1b[?2026l"
 )
 
-// isWide reports whether a front cell holds a 2-column rune. The sentinel
-// (mainc -1) and blanks are never wide.
-func isWide(c liteCell) bool {
-	return c.mainc > 0 && runewidth.RuneWidth(c.mainc) > 1
+// width returns the columns the cell takes; 0 for one that has nothing to
+// show, like the sentinel (mainc -1).
+func (c liteCell) width() int { return grapheme.CellWidth(c.mainc, c.combc) }
+
+// spread returns the most columns the cell takes on a terminal that draws the
+// runes of a cluster one by one.
+func (c liteCell) spread() int {
+	n := runewidth.RuneWidth(c.mainc)
+	for _, r := range c.combc {
+		if r == '\ufe0f' {
+			n++ // asks for the emoji form of the rune before, which can be wider
+		}
+		n += runewidth.RuneWidth(r)
+	}
+	return n
 }
+
+func isWide(c liteCell) bool { return c.width() > 1 }
 
 // phantomIntact reports whether the second half of a wide back cell at x is
 // still what the terminal shows. A narrow write one column to the left blanks
@@ -617,6 +632,15 @@ func (f *framebuf) flushTo(buf *bytes.Buffer, yOrigin, cx, cy int, cursorVisible
 	// to avoid the per-call allocs fmt.Fprintf makes once coordinates exceed
 	// Go's small-int interface cache (~255)
 	var scratch [20]byte
+	// Cursor positioning is 1-indexed and absolute. Add yOrigin to shift fb
+	// row 0 to the region's first terminal row.
+	moveTo := func(x, y int) {
+		buf.WriteString("\x1b[")
+		buf.Write(strconv.AppendInt(scratch[:0], int64(yOrigin+y+1), 10))
+		buf.WriteByte(';')
+		buf.Write(strconv.AppendInt(scratch[:0], int64(x+1), 10))
+		buf.WriteByte('H')
+	}
 
 	for y := 0; y < f.height; y++ {
 		for x := 0; x < f.width; x++ {
@@ -624,9 +648,8 @@ func (f *framebuf) flushTo(buf *bytes.Buffer, yOrigin, cx, cy int, cursorVisible
 			if cellEqual(c, f.front[y][x]) && f.phantomIntact(x, y, c) {
 				// Wide cells leave a phantom slot; if main cell unchanged,
 				// the phantom doesn't need re-emission either.
-				w := runewidth.RuneWidth(c.mainc)
-				if w > 1 {
-					x += w - 1
+				if isWide(c) {
+					x++
 				}
 				continue
 			}
@@ -635,18 +658,13 @@ func (f *framebuf) flushTo(buf *bytes.Buffer, yOrigin, cx, cy int, cursorVisible
 			// blank both halves when either is overwritten. Forget the other
 			// half in front so the diff re-emits it rather than trusting a
 			// glyph that is no longer on screen.
+			w := c.width()
 			f.forgetWideAt(x, y)
-			if runewidth.RuneWidth(c.mainc) > 1 && x+1 < f.width {
+			if w > 1 && x+1 < f.width {
 				f.forgetWideAt(x+1, y)
 			}
 
-			// Cursor positioning is 1-indexed and absolute. Add yOrigin to
-			// shift fb row 0 to the region's first terminal row.
-			buf.WriteString("\x1b[")
-			buf.Write(strconv.AppendInt(scratch[:0], int64(yOrigin+y+1), 10))
-			buf.WriteByte(';')
-			buf.Write(strconv.AppendInt(scratch[:0], int64(x+1), 10))
-			buf.WriteByte('H')
+			moveTo(x, y)
 
 			if !styleSet || c.style != prevStyle {
 				buf.WriteString("\x1b[m")
@@ -655,43 +673,51 @@ func (f *framebuf) flushTo(buf *bytes.Buffer, yOrigin, cx, cy int, cursorVisible
 				styleSet = true
 			}
 
-			r := c.mainc
-			if r == 0 {
-				r = ' '
-			}
-			// Sanitise control runes (C0 + DEL) and zero-width runes
-			// (combining marks, zero-width space, joiners). Emitted raw the
-			// former desync the terminal (a stray ESC starts an escape
-			// sequence, TAB/CR move the cursor) and the latter merge into the
-			// glyph to the left without filling their own column; either way
-			// the cell-grid model breaks. Content strings can carry them --
-			// filenames from find, a trailing bare ESC in ansi input.
-			if r < 0x20 || r == 0x7f || runewidth.RuneWidth(r) == 0 {
-				r = ' '
-			}
-			// A 2-column rune in the last column has no room for its second
-			// half; terminals disagree on clip vs wrap vs shift, so blank the
-			// cell instead (fzf does the same).
-			if x == f.width-1 && runewidth.RuneWidth(r) > 1 {
-				r = ' '
-			}
-			buf.WriteRune(r)
-			for _, cr := range c.combc {
-				if cr < 0x20 || cr == 0x7f {
-					continue
-				}
-				buf.WriteRune(cr)
-			}
-
 			f.front[y][x] = c
 
-			w := runewidth.RuneWidth(c.mainc)
+			// Control runes and zero-width runes (combining marks, zero-width
+			// space, joiners) are drawn blank. Emitted raw the former desync
+			// the terminal (a stray ESC starts an escape sequence, TAB/CR move
+			// the cursor) and the latter merge into the glyph to the left
+			// without filling their own column; either way the cell-grid model
+			// breaks. Content strings can carry them -- filenames from find, a
+			// trailing bare ESC in ansi input.
+			//
+			// A 2-column character in the last column has no room for its
+			// second half; terminals disagree on clip vs wrap vs shift, so it
+			// is drawn blank too (fzf does the same).
+			if w == 0 || w > 1 && x == f.width-1 {
+				buf.WriteByte(' ')
+				continue
+			}
+
+			// Terminals disagree on the width of a cluster. One that draws a
+			// 2-column cluster in one column leaves old content in the second,
+			// so blank both first.
+			if len(c.combc) > 0 && w > 1 {
+				buf.WriteString("  ")
+				moveTo(x, y)
+			}
+			buf.WriteRune(c.mainc)
+			for _, r := range c.combc {
+				if !unicode.IsControl(r) {
+					buf.WriteRune(r)
+				}
+			}
+			// A terminal that draws the runes of a cluster one by one paints
+			// over the cells to its right. Forget those, so they are drawn
+			// again on top.
+			if len(c.combc) > 0 {
+				for i := x + w; i < min(x+c.spread(), f.width); i++ {
+					f.forgetWideAt(i, y)
+					f.front[y][i] = liteCell{mainc: -1}
+				}
+			}
+
 			if w > 1 {
 				// Wide cell: mark phantom slot consumed.
-				if x+1 < f.width {
-					f.front[y][x+1] = c
-				}
-				x += w - 1
+				f.front[y][x+1] = c
+				x++
 			}
 		}
 	}
@@ -707,11 +733,8 @@ func (f *framebuf) flushTo(buf *bytes.Buffer, yOrigin, cx, cy int, cursorVisible
 
 	buf.WriteString("\x1b[m\x1b[?7h") // restore auto-wrap
 	if cursorVisible {
-		buf.WriteString("\x1b[")
-		buf.Write(strconv.AppendInt(scratch[:0], int64(yOrigin+cy+1), 10))
-		buf.WriteByte(';')
-		buf.Write(strconv.AppendInt(scratch[:0], int64(cx+1), 10))
-		buf.WriteString("H\x1b[?25h")
+		moveTo(cx, cy)
+		buf.WriteString("\x1b[?25h")
 	}
 	buf.WriteString(endFrame)
 
@@ -1317,7 +1340,9 @@ func (s *Screen) Clear() {
 	s.fb.clear()
 }
 
-// SetContent writes one cell of the back buffer. Out-of-range coordinates are
+// SetContent writes one character to the back buffer: mainc is its first rune
+// and combc the rest of its grapheme cluster, if any (see package grapheme). A
+// wide character also covers the cell to its right. Out-of-range coordinates are
 // ignored, as are calls before Init.
 func (s *Screen) SetContent(x, y int, mainc rune, combc []rune, style tcell.Style) {
 	s.mu.Lock()
