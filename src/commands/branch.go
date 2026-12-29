@@ -64,7 +64,7 @@ func (b *BranchCommand) Execute(args []string) error {
 	src := streamBranches(ctx, r, b.err(), currentBranch, trackingRemote, remotes,
 		branchStreamOpts{includeCurrent: true, detachedAt: detachedShortSHA(r, currentBranch)})
 
-	id, err := b.sel().SelectStream(ctx, "Select a branch to branch off", src.Feed)
+	id, err := b.sel().SelectStream(ctx, "Select a branch to branch off", src.Feed, src.copyText)
 	cancel()
 	if err != nil {
 		if errors.Is(err, ui.ErrCancelled) {

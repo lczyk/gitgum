@@ -92,3 +92,12 @@ func TestDoctorCommand_ReadsEachFactOnce(t *testing.T) {
 	assert.Equal(t, countCalls(calls(), "for-each-ref"), 2) // refs/heads, refs/remotes
 	assert.Equal(t, countCalls(calls(), "worktree"), 1)
 }
+
+func TestBranchFeed_CopyText(t *testing.T) {
+	src := newBranchFeed()
+	src.add("local: main"+currentBranchMarker, branchPick{kind: localBranch, branch: "main"}, 0)
+	src.add("remote: origin/dev", branchPick{kind: remoteBranch, branch: "dev", remote: "origin"}, 0)
+	assert.Equal(t, src.copyText(0), "main")
+	assert.Equal(t, src.copyText(1), "origin/dev")
+	assert.Equal(t, src.copyText(7), "")
+}

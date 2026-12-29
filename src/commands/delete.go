@@ -68,7 +68,7 @@ func (d *DeleteCommand) Execute(args []string) error {
 	src := streamBranches(ctx, r, d.err(), currentBranch, trackingRemote, remotes,
 		branchStreamOpts{includeCurrent: true, markCheckedOut: true, locals: locals})
 
-	id, err := d.sel().SelectStream(ctx, "Select a branch to delete", src.Feed)
+	id, err := d.sel().SelectStream(ctx, "Select a branch to delete", src.Feed, src.copyText)
 	cancel()
 	if err != nil {
 		if errors.Is(err, ui.ErrCancelled) {

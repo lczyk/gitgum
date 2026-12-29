@@ -942,6 +942,8 @@ func (f *finder) readKey(ctx context.Context) error {
 			} else {
 				f.pageTowardPrompt(pageSize, len(f.state.matched))
 			}
+		case tcell.KeyCtrlY:
+			f.copyLocked()
 		case tcell.KeyTab:
 			if !f.multi {
 				return nil

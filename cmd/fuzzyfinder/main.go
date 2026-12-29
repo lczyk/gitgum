@@ -335,6 +335,8 @@ Key bindings:
   Backspace / Delete     Delete char before / under cursor
   Ctrl-W                 Delete previous word
   Ctrl-U                 Clear query
+  Ctrl-Y                 Copy the item under the cursor to the clipboard, if
+                         the terminal allows it (tmux: set-clipboard on)
 `
 
 func printUsage(w io.Writer) {

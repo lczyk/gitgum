@@ -109,6 +109,13 @@ func (b *branchFeed) pick(id ff.ID) (branchPick, error) {
 	return p, nil
 }
 
+// copyText is what copying a row puts on the clipboard: the name git knows.
+func (b *branchFeed) copyText(id ff.ID) string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.picks[id].ref()
+}
+
 type branchEntry struct {
 	display  string
 	dedupKey string

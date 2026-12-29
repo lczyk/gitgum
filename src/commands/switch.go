@@ -232,7 +232,7 @@ func (s *SwitchCommand) Execute(args []string) error {
 	src := streamBranches(ctx, r, s.err(), currentBranch, trackingRemote, remotes,
 		branchStreamOpts{includeCurrent: true, markCheckedOut: true, pickCurrent: true, detachedAt: detachedShortSHA(r, currentBranch)})
 
-	id, err := s.sel().SelectStream(ctx, "Select a branch to switch to", src.Feed)
+	id, err := s.sel().SelectStream(ctx, "Select a branch to switch to", src.Feed, src.copyText)
 	cancel()
 	if err != nil {
 		// Only a cancel is "nothing selected"; a picker that actually failed

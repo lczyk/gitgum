@@ -49,9 +49,9 @@ func selectWith(finder func(context.Context, *ff.Feed, ff.Opt) (ff.Result, error
 // change concurrently -- used by callers that stream entries from background
 // goroutines (e.g. switch). It returns the picked entry's ID; the caller maps
 // that back to whatever the row stands for. ctx is cancelled when the consumer
-// is done; that also tells producers to stop.
-func SelectStream(ctx context.Context, prompt string, src *ff.Feed) (ff.ID, error) {
-	opt := ff.Opt{Prompt: prompt + ": ", Height: 10, Reverse: true}
+// is done; that also tells producers to stop. copyText is ff.Opt.CopyText.
+func SelectStream(ctx context.Context, prompt string, src *ff.Feed, copyText func(ff.ID) string) (ff.ID, error) {
+	opt := ff.Opt{Prompt: prompt + ": ", Height: 10, Reverse: true, CopyText: copyText}
 	res, err := ff.Find(ctx, src, opt)
 	if err != nil {
 		if errors.Is(err, ff.ErrAbort) {
@@ -109,7 +109,7 @@ func Confirm(prompt string, defaultYes bool) (bool, error) {
 // RealSelector (the zero value), which delegates to the package-level functions.
 type Selector interface {
 	Select(prompt string, options []string, initialQuery ...string) (string, error)
-	SelectStream(ctx context.Context, prompt string, src *ff.Feed) (ff.ID, error)
+	SelectStream(ctx context.Context, prompt string, src *ff.Feed, copyText func(ff.ID) string) (ff.ID, error)
 	MultiSelect(prompt string, options []string) ([]string, error)
 	Prompt(question string) (string, error)
 	Confirm(prompt string, defaultYes bool) (bool, error)
@@ -150,8 +150,8 @@ func (RealSelector) Select(prompt string, options []string, initialQuery ...stri
 	return Select(prompt, options, initialQuery...)
 }
 
-func (RealSelector) SelectStream(ctx context.Context, prompt string, src *ff.Feed) (ff.ID, error) {
-	return SelectStream(ctx, prompt, src)
+func (RealSelector) SelectStream(ctx context.Context, prompt string, src *ff.Feed, copyText func(ff.ID) string) (ff.ID, error) {
+	return SelectStream(ctx, prompt, src, copyText)
 }
 
 func (RealSelector) MultiSelect(prompt string, options []string) ([]string, error) {

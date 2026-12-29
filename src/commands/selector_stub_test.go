@@ -60,7 +60,7 @@ func (s *stubSelector) Select(prompt string, options []string, initialQuery ...s
 // SelectStream picks the row whose text is the next scripted answer. It waits
 // for the feed to close first, so the answer can name a row that is still
 // streaming in.
-func (s *stubSelector) SelectStream(ctx context.Context, prompt string, src *ff.Feed) (ff.ID, error) {
+func (s *stubSelector) SelectStream(ctx context.Context, prompt string, src *ff.Feed, _ func(ff.ID) string) (ff.ID, error) {
 	s.selectCalls = append(s.selectCalls, selectCall{Prompt: prompt, Stream: true})
 	if err := s.nextSelectErr(); err != nil {
 		return 0, err

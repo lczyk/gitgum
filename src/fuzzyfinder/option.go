@@ -26,6 +26,11 @@ type Opt struct {
 	// scrolls the terminal's history. A Screen without an EnableMouse method
 	// must turn on mouse reports by itself.
 	Mouse bool
+	// CopyText returns what Ctrl-Y puts on the clipboard for an item, or "" for
+	// nothing. Nil copies the item as shown, without its ansi styles. It is
+	// called with the picker's lock held, so it must be quick. Ctrl-Y does
+	// nothing on a Screen without a SetClipboard method.
+	CopyText func(ID) string
 	// Height controls inline rendering. Counts item rows only -- the prompt
 	// and number-line (and header, when set) are drawn in addition.
 	//   0   fullscreen (alt-screen)
