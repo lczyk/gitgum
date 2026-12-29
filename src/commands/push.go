@@ -430,7 +430,7 @@ func (p *PushCommand) abortRebase(currentBranch string, rebaseErr error) error {
 		return rebaseErr
 	}
 	if err := p.repo().RebaseAbort(); err != nil {
-		return fmt.Errorf("%w; aborting the rebase failed too (%v): finish or abort it by hand", rebaseErr, err)
+		return undoFailed(rebaseErr, "aborting the rebase failed too (%v): finish or abort it by hand", err)
 	}
 	fmt.Fprintf(p.err(), "The rebase stopped part-way; aborted it, so '%s' is as it was.\n", localRef(currentBranch))
 	return rebaseErr
@@ -446,8 +446,8 @@ func (p *PushCommand) restoreFailedMerge(currentBranch, before string, mergeErr 
 		return mergeErr
 	}
 	if err := p.repo().ResetHard(before); err != nil {
-		return fmt.Errorf("%w; restoring the tree failed too (%v): restore it by hand with git reset --hard %s",
-			mergeErr, err, before)
+		return undoFailed(mergeErr, "restoring the tree failed too (%v): restore it by hand with git reset --hard %s",
+			err, before)
 	}
 	fmt.Fprintf(p.err(), "The fast-forward stopped part-way; put '%s' back as it was.\n", localRef(currentBranch))
 	return mergeErr
@@ -474,8 +474,8 @@ func (p *PushCommand) undoRebase(currentBranch, upstream, before, remoteTip stri
 		return nil
 	case remoteTip:
 		if err := p.repo().ResetKeep(before); err != nil {
-			return fmt.Errorf("%w; undoing the rebase failed too (%v): undo it by hand with git reset --keep %s",
-				pushErr, err, before)
+			return undoFailed(pushErr, "undoing the rebase failed too (%v): undo it by hand with git reset --keep %s",
+				err, before)
 		}
 		fmt.Fprintf(p.err(), "Undid the rebase: '%s' is back where it was.\n", localRef(currentBranch))
 		return pushErr

@@ -340,8 +340,8 @@ func (p *PullCommand) pullUpstream(currentBranch, upstream string) error {
 	}
 	defer cleanup()
 
-	if err := p.repo().Integrate(mode, upstream); err != nil {
-		return p.undoIntegrate(currentBranch, mode, localCommit, intr.or(err))
+	if err := intr.after(p.repo().Integrate(mode, upstream)); err != nil {
+		return p.undoIntegrate(currentBranch, mode, localCommit, err)
 	}
 
 	// Render what landed in the same style as `gg diff` (coloured
@@ -529,21 +529,24 @@ func (p *PullCommand) undoIntegrate(currentBranch string, mode git.PullMode, bef
 		case strings.Contains(op, "merge"):
 			aerr = p.repo().MergeAbort()
 		default:
-			return fmt.Errorf("%w; %s is in progress, finish or abort it by hand", cause, op)
+			return undoFailed(cause, "%s is in progress, finish or abort it by hand", op)
 		}
 		if aerr != nil {
-			return fmt.Errorf("%w; aborting the %s failed too (%v): finish or abort it by hand", cause, mode, aerr)
+			return undoFailed(cause, "aborting the %s failed too (%v): finish or abort it by hand", mode, aerr)
 		}
 		fmt.Fprintf(p.err(), "The %s stopped part-way; aborted it, so '%s' is as it was.\n", mode, localRef(currentBranch))
 		return cause
 	}
 	now, err := p.repo().GetCommitHash(currentBranch)
-	if err != nil || now == before {
+	if err == nil && now == before {
 		return cause
 	}
-	if err := p.repo().ResetKeep(before); err != nil {
-		return fmt.Errorf("%w; putting '%s' back failed too (%v): restore it by hand with git reset --keep %s",
-			cause, localRef(currentBranch), err, before)
+	if err == nil {
+		err = p.repo().ResetKeep(before)
+	}
+	if err != nil {
+		return undoFailed(cause, "putting '%s' back failed too (%v): restore it by hand with git reset --keep %s",
+			localRef(currentBranch), err, before)
 	}
 	fmt.Fprintf(p.err(), "The %s stopped part-way; put '%s' back as it was.\n", mode, localRef(currentBranch))
 	return cause

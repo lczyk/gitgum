@@ -1,6 +1,8 @@
 package commands
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"os/signal"
 	"time"
@@ -39,11 +41,22 @@ func (i *interrupts) seen() bool {
 	return i.hit
 }
 
-// or turns a failure into a cancel when a Ctrl-C caused it. The signal can
-// trail the failure it caused by a moment, so it is given one.
+// after is like or, but also returns a cancel if a Ctrl-C arrived and the step still
+// succeeded, since git can finish without noticing it. It is for a last step that can
+// be undone.
+func (i *interrupts) after(err error) error {
+	if err == nil && i.seen() {
+		return ui.ErrCancelled
+	}
+	return i.or(err)
+}
+
+// or turns a failure into a cancel if a Ctrl-C has arrived, unless err is a failed
+// undo. The signal can trail the failure it caused by a moment, so it is given one.
 func (i *interrupts) or(err error) error {
-	if err == nil {
-		return nil
+	var undo *undoError
+	if err == nil || errors.As(err, &undo) {
+		return err
 	}
 	if !i.hit {
 		select {
@@ -56,4 +69,14 @@ func (i *interrupts) or(err error) error {
 		return ui.ErrCancelled
 	}
 	return err
+}
+
+type undoError struct{ msg string }
+
+func (e *undoError) Error() string { return e.msg }
+
+// undoFailed adds a failed undo to the error that prompted it. The result never
+// counts as a cancel, since a cancel is reported without a message.
+func undoFailed(cause error, format string, args ...any) error {
+	return &undoError{msg: cause.Error() + "; " + fmt.Sprintf(format, args...)}
 }

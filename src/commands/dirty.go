@@ -102,16 +102,38 @@ func decideDirtyEntries(c *cmdIO, label string, tracked []git.Entry) (dirtyApply
 
 	return func() (func(), error) {
 		stashMsg := fmt.Sprintf("gitgum %s auto-stash", label)
-		if err := c.repo().StashPush(stashMsg); err != nil {
-			return noop, err
-		}
-		return func() {
+		pop := func() {
 			if err := c.repo().StashPopIndex(); err != nil {
 				fmt.Fprintf(c.err(), "warning: %v\n", err)
 				fmt.Fprintf(c.err(), "your changes are still in the stash (%q); resolve and run `git stash pop --index` manually\n", stashMsg)
 			}
-		}, nil
+		}
+		before, err := stashTip(c.repo())
+		if err != nil {
+			return noop, err
+		}
+		if err := c.repo().StashPush(stashMsg); err != nil {
+			// A Ctrl-C can stop git after it has made the stash.
+			after, tipErr := stashTip(c.repo())
+			if tipErr != nil {
+				return noop, undoFailed(err, "your changes may be in the stash (%v): check with git stash list", tipErr)
+			}
+			if after != "" && after != before {
+				pop()
+			}
+			return noop, err
+		}
+		return pop, nil
 	}, nil
+}
+
+// stashTip returns the commit of the latest stash, or "" if there is none.
+func stashTip(r git.Repo) (string, error) {
+	tip, _, err := r.Run("for-each-ref", "--format=%(objectname)", "refs/stash")
+	if err != nil {
+		return "", fmt.Errorf("reading the stash: %w", err)
+	}
+	return tip, nil
 }
 
 // handleDirtyTree asks and applies in one step, for callers with no cancel

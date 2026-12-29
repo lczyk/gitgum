@@ -152,8 +152,8 @@ func retargetTracking(s *cmdIO, remote, branch string) landingStep {
 			}
 		}
 		if rerr != nil {
-			return fmt.Errorf("%w; restoring the tracking of '%s' to %s failed too (%v)",
-				cause, localRef(branch), was, rerr)
+			return undoFailed(cause, "restoring the tracking of '%s' to %s failed too (%v)",
+				localRef(branch), was, rerr)
 		}
 		fmt.Fprintf(s.err(), "Restored the tracking of '%s' to %s.\n", localRef(branch), was)
 		return cause

@@ -111,7 +111,7 @@ func (s *SwitchCommand) createStep(branch, remote string) landingStep {
 				return cause
 			}
 			if _, stderr, err := s.repo().RunWrite("branch", "-D", branch); err != nil {
-				return fmt.Errorf("%w; deleting '%s' again failed too (%v): %s", cause, localRef(branch), err, strings.TrimSpace(stderr))
+				return undoFailed(cause, "deleting '%s' again failed too (%v): %s", localRef(branch), err, strings.TrimSpace(stderr))
 			}
 			fmt.Fprintf(s.err(), "Deleted '%s' again.\n", localRef(branch))
 			return cause
@@ -156,7 +156,7 @@ func (s *SwitchCommand) landOn(branch string, checkout landingStep, switched str
 		}
 		if from != branch {
 			if cerr := s.repo().Checkout(from); cerr != nil {
-				return fmt.Errorf("%w; going back to '%s' failed too (%v)", cause, fromName, cerr)
+				return undoFailed(cause, "going back to '%s' failed too (%v)", fromName, cerr)
 			}
 			fmt.Fprintf(s.err(), "Back on '%s'.\n", fromName)
 		}

@@ -96,8 +96,8 @@ func (c *AddRemoteCommand) Execute(args []string) error {
 	if err := c.repo().Fetch(name, ""); err != nil {
 		err = intr.or(err)
 		if rmErr := c.repo().RemoveRemote(name); rmErr != nil {
-			return fmt.Errorf("fetch from new remote %q failed (%w); "+
-				"rolling it back also failed: %v", name, err, rmErr)
+			return undoFailed(fmt.Errorf("fetch from new remote %q failed: %w", name, err),
+				"removing it again failed too (%v): remove it by hand with git remote remove %s", rmErr, name)
 		}
 		if errors.Is(err, ui.ErrCancelled) {
 			fmt.Fprintf(c.err(), "Interrupted: removed remote %s again.\n", name)
