@@ -102,24 +102,36 @@ func (b *BranchCommand) Execute(args []string) error {
 		return fmt.Errorf("'%s' already exists; use `gg switch` to switch to it", localRef(name))
 	}
 
-	intr := catchInterrupts()
-	defer intr.stop()
-	cleanup, err := applyDirty()
-	if err != nil {
-		return intr.or(err)
-	}
-	defer cleanup()
-
-	create := r.CheckoutNewBranch
-	if sp.remote != "" {
-		create = r.CheckoutNewBranchNoTrack
-	}
 	start := sp.ref
 	if picked.kind == localBranch {
 		start = git.BranchRev(sp.ref)
 	}
-	if err := create(name, start); err != nil {
-		return intr.or(fmt.Errorf("creating '%s': %w", localRef(name), err))
+	tip, err := r.GetCommitHash(start + "^{commit}")
+	if err != nil {
+		return fmt.Errorf("getting the commit of '%s': %w", sp.ref, err)
+	}
+
+	intr := catchInterrupts()
+	defer intr.stop()
+	back, err := b.wayBack(name, false, tip)
+	if err != nil {
+		return intr.or(err)
+	}
+	// The branch comes first, since git can refuse the name and a discard can't be undone.
+	err = intr.after(r.CreateBranch(name, start, sp.remote != ""))
+	if errors.Is(err, ui.ErrCancelled) {
+		return back(err)
+	}
+	if err != nil {
+		return fmt.Errorf("creating '%s': %w", localRef(name), err)
+	}
+	cleanup, err := applyDirty()
+	if err != nil {
+		return back(intr.or(err))
+	}
+	defer cleanup()
+	if err := intr.after(r.Checkout(name)); err != nil {
+		return back(err)
 	}
 
 	fmt.Fprintf(b.out(), "Created and switched to '%s' off '%s'.\n", localRef(name), sp.ref)

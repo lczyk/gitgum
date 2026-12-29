@@ -20,28 +20,27 @@ func (r Repo) Checkout(branch string) error {
 // CheckoutNewBranch creates a new branch off startPoint and switches to it
 // (`git checkout -b <branch> <startPoint>`).
 func (r Repo) CheckoutNewBranch(branch, startPoint string) error {
-	return r.checkoutNewBranch(branch, startPoint, false)
-}
-
-// CheckoutNewBranchNoTrack is CheckoutNewBranch with `--no-track`. Needed when
-// startPoint is a remote-tracking ref: git's branch.autoSetupMerge default would
-// silently set the new branch's upstream to it, so a later push would target
-// someone else's branch instead of creating one.
-func (r Repo) CheckoutNewBranchNoTrack(branch, startPoint string) error {
-	return r.checkoutNewBranch(branch, startPoint, true)
-}
-
-func (r Repo) checkoutNewBranch(branch, startPoint string, noTrack bool) error {
 	args := []string{"checkout", "-b", branch}
-	if noTrack {
-		args = append(args, "--no-track")
-	}
 	if startPoint != "" {
 		args = append(args, startPoint)
 	}
 	_, stderr, err := r.runWrite(context.Background(), args...)
 	if err != nil {
 		return fmt.Errorf("git checkout -b %s: %w: %s", branch, err, stderr)
+	}
+	return nil
+}
+
+// CreateBranch creates a branch at startPoint without switching to it. With noTrack,
+// git doesn't make startPoint the new branch's upstream.
+func (r Repo) CreateBranch(branch, startPoint string, noTrack bool) error {
+	args := []string{"branch"}
+	if noTrack {
+		args = append(args, "--no-track")
+	}
+	_, stderr, err := r.runWrite(context.Background(), append(args, "--", branch, startPoint)...)
+	if err != nil {
+		return fmt.Errorf("git branch %s: %w: %s", branch, err, stderr)
 	}
 	return nil
 }

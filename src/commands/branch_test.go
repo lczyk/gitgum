@@ -1,6 +1,8 @@
 package commands
 
 import (
+	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -280,4 +282,70 @@ func TestStartPointFor(t *testing.T) {
 			assert.Equal(t, startPointFor(c.pick), c.want)
 		})
 	}
+}
+
+// REGRESSION: git refused the name only after the changes were discarded.
+func TestBranchCommand_RefusedNameKeepsTheChanges(t *testing.T) {
+	t.Parallel()
+	discard := discardLabel(dirty.Plan{Tracked: []string{"README.md"}}, dirty.Options{Tracked: true, Untracked: true})
+	for _, name := range []string{"a..b", "main/below", "-m", "-D"} {
+		dir := temp_repo.NewRepo(t)
+		temp_repo.WriteFile(t, dir, "README.md", "edited\n")
+		cmd := &BranchCommand{cmdIO: cmdIO{Out: &strings.Builder{}, Err: &strings.Builder{}, UI: &stubSelector{
+			selectAnswers: []string{discard, "local: main" + currentBranchMarker}, promptAnswers: []string{name}}, Repo: git.Repo{Dir: dir}}}
+		assert.Error(t, cmd.Execute(nil), "creating 'local/"+name+"'")
+		assert.Equal(t, readFileIn(t, dir, "README.md"), "edited\n", name)
+		assert.Equal(t, gitLine(t, dir, "branch", "--list"), "* main", name)
+	}
+}
+
+func TestBranchCommand_FailureGoesBack(t *testing.T) {
+	for name, exit := range map[string]string{
+		"failed":      "exit 1",
+		"interrupted": "kill -INT $PPID; sleep 0.2; exit 130",
+		"unnoticed":   "kill -INT $PPID; sleep 0.2; exit 0",
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := temp_repo.NewRepo(t)
+			temp_repo.WriteFile(t, dir, "README.md", "edited\n")
+			flag := filepath.Join(t.TempDir(), "done")
+			shimGitSubcommand(t, "checkout", `if [ ! -e "`+flag+`" ]; then touch "`+flag+`"; "$git" "$@"; `+exit+`; fi`)
+			cmd := &BranchCommand{cmdIO: cmdIO{Out: &strings.Builder{}, Err: &strings.Builder{}, UI: &stubSelector{
+				selectAnswers: []string{dirtyStashOption("branch"), "local: main" + currentBranchMarker}, promptAnswers: []string{"feat"}}, Repo: git.Repo{Dir: dir}}}
+			err := cmd.Execute(nil)
+			assert.Error(t, err, assert.AnyError)
+			assert.Equal(t, errors.Is(err, ui.ErrCancelled), name != "failed", "%v", err)
+			assert.Equal(t, currentBranchIn(t, dir), "main")
+			assert.That(t, !git.Repo{Dir: dir}.BranchExists("feat"), "the new branch is gone again")
+			assert.Equal(t, readFileIn(t, dir, "README.md"), "edited\n")
+		})
+	}
+}
+
+func TestBranchCommand_InterruptedCreateKeepsTheChanges(t *testing.T) {
+	dir := temp_repo.NewRepo(t)
+	temp_repo.WriteFile(t, dir, "README.md", "edited\n")
+	discard := discardLabel(dirty.Plan{Tracked: []string{"README.md"}}, dirty.Options{Tracked: true, Untracked: true})
+	shimGitSubcommand(t, "refs/heads/main", `case "$*" in *" feat refs/heads/main") "$git" "$@"; kill -INT $PPID; sleep 0.2; exit 0 ;; esac`)
+	cmd := &BranchCommand{cmdIO: cmdIO{Out: &strings.Builder{}, Err: &strings.Builder{}, UI: &stubSelector{
+		selectAnswers: []string{discard, "local: main" + currentBranchMarker}, promptAnswers: []string{"feat"}}, Repo: git.Repo{Dir: dir}}}
+	assert.ErrorIs(t, cmd.Execute(nil), ui.ErrCancelled)
+	assert.Equal(t, readFileIn(t, dir, "README.md"), "edited\n")
+	assert.That(t, !git.Repo{Dir: dir}.BranchExists("feat"), "the new branch is gone again")
+}
+
+// git refuses to stash while there are conflicts.
+func TestBranchCommand_ConflictsLeaveNoBranch(t *testing.T) {
+	t.Parallel()
+	dir := temp_repo.NewRepo(t)
+	temp_repo.RunGit(t, dir, "checkout", "-q", "-b", "other")
+	temp_repo.CreateCommit(t, dir, "README.md", "theirs\n", "feat: theirs")
+	temp_repo.RunGit(t, dir, "checkout", "-q", "main")
+	temp_repo.CreateCommit(t, dir, "README.md", "ours\n", "feat: ours")
+	_, err := temp_repo.RunGitAllowFail(t, dir, "merge", "other")
+	require.Error(t, err, assert.AnyError)
+	cmd := &BranchCommand{cmdIO: cmdIO{Out: &strings.Builder{}, Err: &strings.Builder{}, UI: &stubSelector{
+		selectAnswers: []string{dirtyStashOption("branch"), "local: main" + currentBranchMarker}, promptAnswers: []string{"feat"}}, Repo: git.Repo{Dir: dir}}}
+	assert.Error(t, cmd.Execute(nil), "git stash push")
+	assert.That(t, !git.Repo{Dir: dir}.BranchExists("feat"), "the new branch is gone again")
 }

@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/lczyk/gitgum/internal/git"
 	"github.com/lczyk/gitgum/internal/pr"
 	"github.com/lczyk/gitgum/internal/ui"
 )
@@ -212,59 +211,4 @@ func (c *CheckoutPRCommand) landOnPR(branchName, tip string, exists bool, meta p
 		return fmt.Errorf("recording PR metadata: %w", err)
 	}
 	return nil
-}
-
-// wayBack records where HEAD and the PR's branch are, and returns the undo of
-// landOnPR. The undo can reset hard, since checkoutPR puts tracked changes away
-// before it calls landOnPR.
-func (c *CheckoutPRCommand) wayBack(branchName string, exists bool, tip string) (func(cause error) error, error) {
-	r := c.repo()
-	from, err := r.GetCurrentBranch()
-	if err != nil {
-		if unborn, _ := r.Unborn(); unborn { // there is no commit to go back to
-			return func(cause error) error { return cause }, nil
-		}
-		return nil, fmt.Errorf("getting current branch: %w", err)
-	}
-	fromName := localRef(from)
-	if from == "HEAD" {
-		if from, err = r.GetCommitHash("HEAD"); err != nil {
-			return nil, fmt.Errorf("getting current commit: %w", err)
-		}
-		fromName = from
-	}
-	var before string
-	if exists {
-		if before, err = r.GetCommitHash(git.BranchRev(branchName)); err != nil {
-			return nil, fmt.Errorf("getting local commit: %w", err)
-		}
-	}
-	return func(cause error) error {
-		if exists {
-			now, err := r.GetCurrentBranch()
-			if err == nil && now == branchName {
-				err = r.ResetHard(before)
-			}
-			if err != nil {
-				return undoFailed(cause, "putting '%s' back failed too (%v): it was at %s", localRef(branchName), err, before)
-			}
-		}
-		if err := r.Checkout(from); err != nil {
-			return undoFailed(cause, "going back to '%s' failed too (%v)", fromName, err)
-		}
-		if exists {
-			return cause
-		}
-		now, err := r.BranchTip(branchName)
-		if err != nil {
-			return undoFailed(cause, "looking for '%s' to delete it again failed too (%v)", localRef(branchName), err)
-		}
-		// A branch at another commit was made by something else meanwhile.
-		if now == tip {
-			if _, stderr, err := r.RunWrite("branch", "-D", branchName); err != nil {
-				return undoFailed(cause, "deleting '%s' again failed too (%v): %s", localRef(branchName), err, strings.TrimSpace(stderr))
-			}
-		}
-		return cause
-	}, nil
 }
