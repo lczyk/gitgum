@@ -55,9 +55,6 @@ func readFileIn(t *testing.T, dir, name string) string {
 	return string(data)
 }
 
-// The mention picker is the last prompt of a release, and it comes after the
-// working tree has already been discarded for it -- so escaping it skips the
-// auto-edits and the release still lands.
 func TestReleaseCommand_Execute_MentionPickerAbortStillReleases(t *testing.T) {
 	t.Parallel()
 	dir := temp_repo.NewRepo(t)

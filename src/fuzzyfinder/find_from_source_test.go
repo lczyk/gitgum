@@ -2,6 +2,7 @@ package fuzzyfinder_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/gdamore/tcell/v2"
@@ -45,7 +46,19 @@ func TestFind_AbortReturnsErrAbort(t *testing.T) {
 	src := ff.NewFeedFrom([]string{"a", "b"})
 	res, err := f.Find(context.Background(), src, ff.Opt{})
 	assert.Error(t, err, ff.ErrAbort)
+	assert.That(t, !errors.Is(err, ff.ErrInterrupt), "esc is not an interrupt")
 	assert.Nil(t, res.Items, "items should be nil on abort")
+}
+
+func TestFind_InterruptIsAnAbortToo(t *testing.T) {
+	t.Parallel()
+	for _, k := range []tcell.Key{tcell.KeyCtrlC, tcell.KeyCtrlD} {
+		f, term := ff.NewWithMockedTerminal()
+		term.SetEvents(key(input{k, rune(k), tcell.ModCtrl}))
+		_, err := f.Find(context.Background(), ff.NewFeedFrom([]string{"a", "b"}), ff.Opt{})
+		assert.That(t, errors.Is(err, ff.ErrInterrupt), "got %v", err)
+		assert.That(t, errors.Is(err, ff.ErrAbort), "got %v", err)
+	}
 }
 
 func TestFind_NilSourceErrors(t *testing.T) {

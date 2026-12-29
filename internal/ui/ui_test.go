@@ -57,6 +57,15 @@ func TestSelectAbortMapsToErrCancelled(t *testing.T) {
 		return ff.Result{}, ff.ErrAbort
 	}, 10, "test", []string{"a"})
 	assert.Error(t, err, ErrCancelled)
+	assert.That(t, !errors.Is(err, ErrInterrupted), "esc is not an interrupt")
+}
+
+func TestSelectInterruptIsACancelToo(t *testing.T) {
+	_, err := selectWith(func(_ context.Context, _ *ff.Feed, _ ff.Opt) (ff.Result, error) {
+		return ff.Result{}, ff.ErrInterrupt
+	}, 10, "test", []string{"a"})
+	assert.That(t, errors.Is(err, ErrInterrupted), "got %v", err)
+	assert.That(t, errors.Is(err, ErrCancelled), "got %v", err)
 }
 
 // Enter with nothing selectable returns an empty result and no error; a picker

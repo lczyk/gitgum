@@ -27,8 +27,11 @@ import (
 var (
 	// ErrAbort is returned from Find* functions when the user cancels the
 	// picker (Esc, Ctrl-C, Ctrl-D).
-	ErrAbort   = errors.New("abort")
-	errEntered = errors.New("entered")
+	ErrAbort = errors.New("abort")
+	// ErrInterrupt wraps ErrAbort for Ctrl-C and Ctrl-D, so that callers can treat
+	// Esc differently.
+	ErrInterrupt = fmt.Errorf("%w: interrupted", ErrAbort)
+	errEntered   = errors.New("entered")
 )
 
 // Result is what a Find* run produces. IDs and Items describe the same
@@ -528,8 +531,8 @@ func (f *finder) _draw() {
 	// row; the prompt and query render to its right separated by a small gap.
 	// Numerators are left-padded with grey '0's (and the page section is shown
 	// even for one page) so the rendered width stays constant as the user types
-	// -- the prompt column doesn't jump around. What there is no room for is left
-	// out, the page section first.
+	// -- the prompt column doesn't jump around. When space is tight the page
+	// section is left out first, then the counts.
 	totalItems := len(f.state.items)
 	matchedCount := len(f.state.matched)
 	tw := len(fmt.Sprintf("%d", totalItems))
@@ -855,7 +858,7 @@ func (f *finder) requestFilter() {
 }
 
 // readKey reads a key input.
-// It returns ErrAbort if esc, CTRL-C or CTRL-D keys are inputted,
+// It returns ErrAbort for esc, ErrInterrupt for CTRL-C or CTRL-D,
 // errEntered in case of enter key, and a context error when the passed
 // context is cancelled.
 func (f *finder) readKey(ctx context.Context) error {
@@ -897,8 +900,10 @@ func (f *finder) readKey(ctx context.Context) error {
 	switch e := e.(type) {
 	case *tcell.EventKey:
 		switch e.Key() {
-		case tcell.KeyEsc, tcell.KeyCtrlC, tcell.KeyCtrlD:
+		case tcell.KeyEsc:
 			return ErrAbort
+		case tcell.KeyCtrlC, tcell.KeyCtrlD:
+			return ErrInterrupt
 		}
 		if f.state.pasting {
 			f.pastedKeyLocked(e)
@@ -1333,7 +1338,7 @@ func (f *finder) runLoop(ctx context.Context, feed *Feed) ([]ID, error) {
 			}
 			switch {
 			case errors.Is(err, ErrAbort):
-				return nil, ErrAbort
+				return nil, err
 			case errors.Is(err, errEntered):
 				idxs, done := f.confirmSelection()
 				if !done {

@@ -11,6 +11,20 @@ import (
 // ErrCancelled is returned when the user cancels a selection or confirmation (Ctrl+C or ESC).
 var ErrCancelled = errors.New("cancelled")
 
+// ErrInterrupted wraps ErrCancelled for Ctrl+C and Ctrl+D, for prompts where ESC
+// only skips a step.
+var ErrInterrupted = fmt.Errorf("%w: interrupted", ErrCancelled)
+
+func pickerError(err error) error {
+	switch {
+	case errors.Is(err, ff.ErrInterrupt):
+		return ErrInterrupted
+	case errors.Is(err, ff.ErrAbort):
+		return ErrCancelled
+	}
+	return fmt.Errorf("running picker: %w", err)
+}
+
 // Select presents options via the fuzzyfinder library and returns the selected item.
 func Select(prompt string, options []string, initialQuery ...string) (string, error) {
 	return selectWith(ff.Find, 10, prompt, options, initialQuery...)
@@ -32,10 +46,7 @@ func selectWith(finder func(context.Context, *ff.Feed, ff.Opt) (ff.Result, error
 
 	res, err := finder(context.Background(), ff.NewFeedFrom(options), opt)
 	if err != nil {
-		if errors.Is(err, ff.ErrAbort) {
-			return "", ErrCancelled
-		}
-		return "", fmt.Errorf("running picker: %w", err)
+		return "", pickerError(err)
 	}
 	// Enter with nothing selectable under the query. These pickers offer no
 	// other way out, so treat it as the user backing out.
@@ -54,10 +65,7 @@ func SelectStream(ctx context.Context, prompt string, src *ff.Feed, copyText fun
 	opt := ff.Opt{Prompt: prompt + ": ", Height: 10, Reverse: true, CopyText: copyText}
 	res, err := ff.Find(ctx, src, opt)
 	if err != nil {
-		if errors.Is(err, ff.ErrAbort) {
-			return 0, ErrCancelled
-		}
-		return 0, fmt.Errorf("running picker: %w", err)
+		return 0, pickerError(err)
 	}
 	// Enter with nothing selectable under the query (e.g. every branch is
 	// checked out in another worktree). Nothing to hand back, so it reads as
@@ -79,10 +87,7 @@ func Prompt(question string) (string, error) {
 	opt := ff.Opt{Prompt: question + ": ", Height: 1, Reverse: true}
 	res, err := ff.Find(context.Background(), src, opt)
 	if err != nil {
-		if errors.Is(err, ff.ErrAbort) {
-			return "", ErrCancelled
-		}
-		return "", fmt.Errorf("running picker: %w", err)
+		return "", pickerError(err)
 	}
 	return res.Query, nil
 }
@@ -126,10 +131,7 @@ func MultiSelect(prompt string, options []string) ([]string, error) {
 	opt := ff.Opt{Prompt: prompt + ": ", Height: height, Reverse: true, Multi: true}
 	res, err := ff.Find(context.Background(), ff.NewFeedFrom(options), opt)
 	if err != nil {
-		if errors.Is(err, ff.ErrAbort) {
-			return nil, ErrCancelled
-		}
-		return nil, fmt.Errorf("running picker: %w", err)
+		return nil, pickerError(err)
 	}
 	// Enter with nothing matched marks nothing; same as backing out.
 	if len(res.IDs) == 0 {

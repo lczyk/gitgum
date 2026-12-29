@@ -130,11 +130,14 @@ func (r *ReleaseCommand) Execute(args []string) error {
 
 	intr := catchInterrupts()
 	defer intr.stop()
-	cleanup, err := handleDirtyTree(&r.cmdIO, "release")
+	uncommitted, err := repo.DirtyTracked()
 	if err != nil {
 		return intr.or(err)
 	}
-	defer cleanup()
+	applyDirty, err := decideDirtyEntries(&r.cmdIO, "release", uncommitted)
+	if err != nil {
+		return intr.or(err)
+	}
 
 	fmt.Fprintf(r.out(), "Bumping %s -> %s\n", current, next)
 
@@ -143,7 +146,7 @@ func (r *ReleaseCommand) Execute(args []string) error {
 	if isRevision {
 		versionFile, bumped = revisionPath, revisionFileName
 	} else {
-		mentions, err := scanVersionMentions(repo, root, current)
+		mentions, err := scanVersionMentions(repo, root, current, uncommitted)
 		if err != nil {
 			return intr.or(err)
 		}
@@ -159,6 +162,15 @@ func (r *ReleaseCommand) Execute(args []string) error {
 		}
 	}
 
+	if intr.seen() {
+		return ui.ErrCancelled
+	}
+	// The last question is answered, so the working tree can change from here on.
+	cleanup, err := applyDirty()
+	if err != nil {
+		return intr.or(err)
+	}
+	defer cleanup()
 	if intr.seen() {
 		return ui.ErrCancelled
 	}

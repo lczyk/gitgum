@@ -1,11 +1,9 @@
 package commands
 
 import (
-	"bufio"
 	"bytes"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -51,32 +49,45 @@ func lineMentionsVersion(line, version string) bool {
 	return strings.Contains(strings.ToLower(line), "version")
 }
 
-// scanVersionMentions returns lines in tracked manifest/lockfiles that both
-// reference the literal current version (with digit/dot boundary) and
-// contain the word "version" (case-insensitive). The VERSION file itself
-// is skipped -- it's handled by the bumper directly.
-func scanVersionMentions(r git.Repo, root, current string) ([]versionMention, error) {
-	out, _, err := r.RunRaw("ls-files", "-z")
+// scanVersionMentions returns the lines of committed text files that contain both
+// the current version (with digit/dot boundary) and the word "version"
+// (case-insensitive). The VERSION file itself is skipped -- it's handled by the
+// bumper directly. Files with uncommitted changes are read from HEAD, since that
+// is what is left once those changes are stashed or discarded.
+func scanVersionMentions(r git.Repo, root, current string, uncommitted []git.Entry) ([]versionMention, error) {
+	out, _, err := r.RunRaw("ls-tree", "-r", "-z", "--full-tree", "HEAD")
 	if err != nil {
-		return nil, fmt.Errorf("git ls-files: %w", err)
+		return nil, fmt.Errorf("git ls-tree: %w", err)
+	}
+	changed := make(map[string]bool, len(uncommitted))
+	for _, e := range uncommitted {
+		changed[e.Path] = true
+		changed[e.RenamedFrom] = true
 	}
 	var mentions []versionMention
-	for rel := range strings.SplitSeq(out, "\x00") {
-		if rel == "" || rel == versionFileName {
+	for entry := range strings.SplitSeq(out, "\x00") {
+		meta, rel, _ := strings.Cut(entry, "\t") // <mode> <type> <hash>
+		if !strings.HasPrefix(meta, "100") || rel == versionFileName {
+			continue // mode 100644 or 100755 is a regular file
+		}
+		if !changed[rel] {
+			if ms, err := scanFileForVersion(filepath.Join(root, rel), rel, current); err == nil {
+				mentions = append(mentions, ms...)
+			}
 			continue
 		}
-		ms, err := scanFileForVersion(filepath.Join(root, rel), rel, current)
+		data, _, err := r.RunRaw("cat-file", "blob", meta[strings.LastIndexByte(meta, ' ')+1:])
 		if err != nil {
-			continue
+			return nil, fmt.Errorf("read %s from HEAD: %w", rel, err)
 		}
-		mentions = append(mentions, ms...)
+		mentions = append(mentions, scanTextForVersion([]byte(data), rel, current)...)
 	}
 	return mentions, nil
 }
 
-// scanFileForVersion returns version-mention lines in absPath. Files that
-// are missing, too large, or detected as binary return (nil, nil) -- a soft
-// skip, not an error. Read errors return (nil, err).
+// scanFileForVersion returns version-mention lines in absPath. Files that aren't
+// regular, are too large or look binary return (nil, nil) -- a soft skip, not an
+// error.
 func scanFileForVersion(absPath, relPath, current string) ([]versionMention, error) {
 	info, err := os.Stat(absPath)
 	if err != nil {
@@ -85,40 +96,28 @@ func scanFileForVersion(absPath, relPath, current string) ([]versionMention, err
 	if !info.Mode().IsRegular() || info.Size() > scanFileMaxBytes {
 		return nil, nil
 	}
-	f, err := os.Open(absPath)
+	data, err := os.ReadFile(absPath)
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
+	return scanTextForVersion(data, relPath, current), nil
+}
 
-	probe := make([]byte, binaryProbeBytes)
-	pn, err := io.ReadFull(f, probe)
-	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
-		return nil, err
+// scanTextForVersion returns the version-mention lines of data, or none if it is
+// too large or looks binary.
+func scanTextForVersion(data []byte, relPath, current string) []versionMention {
+	if len(data) > scanFileMaxBytes || bytes.IndexByte(data[:min(len(data), binaryProbeBytes)], 0) >= 0 {
+		return nil
 	}
-	if bytes.IndexByte(probe[:pn], 0) >= 0 {
-		return nil, nil
-	}
-	if _, err := f.Seek(0, io.SeekStart); err != nil {
-		return nil, err
-	}
-
 	var out []versionMention
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 64*1024), 1024*1024)
 	n := 0
-	for sc.Scan() {
+	for line := range strings.SplitSeq(string(data), "\n") {
 		n++
-		line := sc.Text()
-		if !lineMentionsVersion(line, current) {
-			continue
+		if lineMentionsVersion(line, current) {
+			out = append(out, versionMention{path: relPath, line: n, text: strings.TrimSpace(line)})
 		}
-		out = append(out, versionMention{path: relPath, line: n, text: strings.TrimSpace(line)})
 	}
-	if err := sc.Err(); err != nil {
-		return nil, err
-	}
-	return out, nil
+	return out
 }
 
 func containsVersionToken(line, version string) bool {
@@ -161,9 +160,8 @@ func isVersionTokenChar(b byte) bool {
 
 // pickVersionEdits asks the user which mentions (if any) the release should
 // auto-update via plain string replace. Returns the chosen mentions, or nil
-// if the picker was aborted -- backing out skips the auto-edits, as the prompt
-// says, rather than abandoning a release whose working tree has already been
-// stashed or discarded.
+// if they were skipped with Esc or nothing matched. Ctrl-C and Ctrl-D return an
+// error, so that the release is cancelled.
 func pickVersionEdits(sel ui.Selector, mentions []versionMention, current string) ([]versionMention, error) {
 	if len(mentions) == 0 {
 		return nil, nil
@@ -176,12 +174,12 @@ func pickVersionEdits(sel ui.Selector, mentions []versionMention, current string
 		byOption[opt] = m
 	}
 	prompt := fmt.Sprintf(
-		"Found %d mention(s) of version %s. Tab to mark for auto-update, Enter to confirm, Esc to skip",
-		len(mentions), current,
+		"update %s in %d line(s)? Tab marks, Esc skips, Ctrl-C cancels",
+		current, len(mentions),
 	)
 	selected, err := sel.MultiSelect(prompt, options)
 	if err != nil {
-		if errors.Is(err, ui.ErrCancelled) {
+		if errors.Is(err, ui.ErrCancelled) && !errors.Is(err, ui.ErrInterrupted) {
 			return nil, nil
 		}
 		return nil, err

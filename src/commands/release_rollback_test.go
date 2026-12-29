@@ -161,7 +161,7 @@ func TestReleaseCommand_InterruptedScanChangesNothing(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			dir := newReleasableRepo(t)
 			called := filepath.Join(t.TempDir(), "commit")
-			shimGitSubcommand(t, "ls-files", "\"$git\" \"$@\"; kill -INT $PPID; sleep 0.2; exit "+exit)
+			shimGitSubcommand(t, "ls-tree", "\"$git\" \"$@\"; kill -INT $PPID; sleep 0.2; exit "+exit)
 			shimGitSubcommand(t, "commit", "touch "+called)
 			stub := &stubSelector{}
 			err := patchRelease(dir, stub).Execute(nil)
@@ -172,6 +172,56 @@ func TestReleaseCommand_InterruptedScanChangesNothing(t *testing.T) {
 			assert.Equal(t, gitLine(t, dir, "status", "--porcelain"), "")
 		})
 	}
+}
+
+// REGRESSION: ctrl-c in the mention picker released anyway, and by then the
+// uncommitted changes had been discarded.
+func TestReleaseCommand_InterruptedMentionPickerChangesNothing(t *testing.T) {
+	t.Parallel()
+	for _, answer := range []string{
+		dirtyStashOption("release"),
+		discardLabel(dirty.Plan{Tracked: []string{"README.md"}, Untracked: []string{"new.txt"}},
+			dirty.Options{Tracked: true, Untracked: true}),
+	} {
+		dir := newReleasableRepo(t)
+		head := gitLine(t, dir, "rev-parse", "HEAD")
+		temp_repo.WriteFile(t, dir, "README.md", "edited\n")
+		temp_repo.WriteFile(t, dir, "new.txt", "new\n")
+		before := gitLine(t, dir, "status", "--porcelain")
+		err := patchRelease(dir, &stubSelector{
+			selectAnswers:   []string{answer},
+			multiSelectErrs: []error{ui.ErrInterrupted},
+		}).Execute(nil)
+		assert.That(t, errors.Is(err, ui.ErrCancelled), "got %v", err)
+		assert.Equal(t, gitLine(t, dir, "rev-parse", "HEAD"), head, answer)
+		assert.Equal(t, gitLine(t, dir, "tag", "--list"), "", answer)
+		assert.Equal(t, gitLine(t, dir, "stash", "list"), "", answer)
+		assert.Equal(t, gitLine(t, dir, "status", "--porcelain"), before, answer)
+		assert.Equal(t, readFileIn(t, dir, "README.md"), "edited\n", answer)
+	}
+}
+
+// Mentions are picked before uncommitted changes are stashed or discarded, but
+// edited afterwards, when the files match HEAD.
+func TestReleaseCommand_OffersTheCommittedMentions(t *testing.T) {
+	t.Parallel()
+	dir := newReleasableRepo(t)
+	temp_repo.CreateCommit(t, dir, "gone.txt", "\n\nversion 1.0.0\n", "chore: add")
+	temp_repo.CreateCommit(t, dir, "old.txt", "a version, 1.0.0\n", "chore: add")
+	temp_repo.WriteFile(t, dir, "Cargo.toml", "# version 1.0.0, uncommitted\n\nversion = \"1.0.0\"\n")
+	temp_repo.WriteFile(t, dir, "staged.txt", "version 1.0.0\n")
+	temp_repo.RunGit(t, dir, "add", "staged.txt")
+	temp_repo.RunGit(t, dir, "rm", "-q", "gone.txt")
+	temp_repo.RunGit(t, dir, "mv", "old.txt", "renamed.txt")
+
+	want := []string{cargoMention, "gone.txt:3  version 1.0.0", "old.txt:1  a version, 1.0.0"}
+	stub := &stubSelector{selectAnswers: []string{dirtyStashOption("release")}, multiSelectAnswers: [][]string{want[1:]}}
+	require.NoError(t, patchRelease(dir, stub).Execute(nil))
+	require.Len(t, stub.multiSelectCalls, 1)
+	assert.EqualArrays(t, stub.multiSelectCalls[0].Options, want)
+	assert.Equal(t, temp_repo.RunGit(t, dir, "show", "HEAD:gone.txt"), "\n\nversion 1.0.1\n")
+	assert.Equal(t, gitLine(t, dir, "show", "HEAD:old.txt"), "a version, 1.0.1")
+	assert.Equal(t, gitLine(t, dir, "show", "HEAD:Cargo.toml"), "version = \"1.0.0\"")
 }
 
 // REGRESSION: the version was read from the file rather than from HEAD, so an
@@ -208,7 +258,7 @@ func TestScanVersionMentions_OddName(t *testing.T) {
 	t.Parallel()
 	dir := temp_repo.NewRepo(t)
 	temp_repo.CreateCommit(t, dir, ` a "b".toml`, "version = \"1.0.0\"\n", "chore: add")
-	mentions, err := scanVersionMentions(git.Repo{Dir: dir}, dir, "1.0.0")
+	mentions, err := scanVersionMentions(git.Repo{Dir: dir}, dir, "1.0.0", nil)
 	require.NoError(t, err)
 	require.Len(t, mentions, 1)
 	assert.Equal(t, mentions[0].path, ` a "b".toml`)
