@@ -41,6 +41,7 @@ var readPrelude = []string{
 	"-c", "color.ui=never",
 	"-c", "core.quotepath=false",
 	"-c", "status.relativePaths=false",
+	"-c", "diff.relative=false",
 	"-c", "log.showSignature=false",
 }
 

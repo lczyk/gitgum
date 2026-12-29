@@ -1,12 +1,16 @@
 package commands
 
 import (
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
 
 	"github.com/lczyk/assert"
+	"github.com/lczyk/assert/require"
 	"github.com/lczyk/gitgum/internal/git"
+	"github.com/lczyk/gitgum/internal/testutil/temp_repo"
 	"github.com/lczyk/gitgum/src/filetree"
 )
 
@@ -113,4 +117,18 @@ func TestParseNumstat(t *testing.T) {
 func TestFormatNumstat(t *testing.T) {
 	got := stripAnsi(formatNumstat(numstat{added: 5, deleted: 2}))
 	assert.Equal(t, got, "(+5,-2)")
+}
+
+// REGRESSION: with diff.relative=true, the counts were missing in a subdirectory.
+func TestNumstats_IgnoresDiffRelative(t *testing.T) {
+	t.Parallel()
+	dir := temp_repo.NewRepo(t)
+	require.NoError(t, os.Mkdir(filepath.Join(dir, "sub"), 0o755))
+	temp_repo.CreateCommit(t, dir, "sub/s.txt", "a\n", "chore: add")
+	temp_repo.RunGit(t, dir, "config", "diff.relative", "true")
+	temp_repo.WriteFile(t, dir, "sub/s.txt", "a\nb\n")
+	temp_repo.WriteFile(t, dir, "README.md", "")
+	stats := numstats(git.Repo{Dir: filepath.Join(dir, "sub")})
+	assert.Equal(t, len(stats), 2)
+	assert.Equal(t, stats["sub/s.txt"].added, 1)
 }
