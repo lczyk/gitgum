@@ -692,8 +692,13 @@ func (s *Screen) Init() error {
 	}
 	s.restore = restore
 
-	w, termH := s.getSize()
+	// Listen before reading the size, or a resize in between is lost. The size comes
+	// after the cursor query, which can take long enough to outdate it.
+	s.winch = make(chan os.Signal, 1)
+	s.notifyWinch(s.winch)
+
 	cursorRow, cursorCol, pending := s.queryCursor()
+	w, termH := s.getSize()
 	s.pending = pending
 	s.takeOver(w, termH, cursorRow, cursorCol)
 
@@ -704,8 +709,6 @@ func (s *Screen) Init() error {
 	s.startReader()
 
 	s.finished = make(chan struct{})
-	s.winch = make(chan os.Signal, 1)
-	s.notifyWinch(s.winch)
 	return nil
 }
 
@@ -924,8 +927,8 @@ func (s *Screen) Resume() error {
 	if err != nil {
 		return fmt.Errorf("raw mode: %w", err)
 	}
-	w, termH := s.getSize()
 	cursorRow, cursorCol, pending := s.queryCursor()
+	w, termH := s.getSize()
 
 	s.restore = restore
 	s.pending = pending

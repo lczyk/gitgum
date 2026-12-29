@@ -1,6 +1,7 @@
 package litescreen
 
 import (
+	"os"
 	"strings"
 	"sync"
 	"syscall"
@@ -31,6 +32,31 @@ func resizableScreen(t *testing.T, height, termW, termH int) (s *Screen, setSize
 		defer mu.Unlock()
 		w, h = nw, nh
 	}
+}
+
+// REGRESSION: a resize between the size query and the end of Init was lost, as
+// nothing listened for it yet. The cursor query can take 200ms, so the size is
+// read after it.
+func TestInit_ListensForResizesBeforeItMeasures(t *testing.T) {
+	s, _, _ := newTestScreen(5, 80, 24, strings.NewReader(""))
+	var calls []string
+	s.notifyWinch = func(chan<- os.Signal) { calls = append(calls, "listen") }
+	s.queryCursor = func() (int, int, []byte) {
+		calls = append(calls, "cursor")
+		return 1, 1, nil
+	}
+	s.getSize = func() (int, int) {
+		calls = append(calls, "size")
+		return 80, 24
+	}
+	require.NoError(t, s.Init())
+	assert.EqualArrays(t, calls, []string{"listen", "cursor", "size"})
+
+	s.Suspend()
+	calls = nil
+	require.NoError(t, s.Resume())
+	assert.EqualArrays(t, calls[:2], []string{"cursor", "size"})
+	s.Fini()
 }
 
 func recvResize(t *testing.T, events <-chan tcell.Event) (int, int) {
