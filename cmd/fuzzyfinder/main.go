@@ -145,7 +145,10 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	// that reached the picker -- including cancellation and no-match, which are
 	// exactly the runs where the caller wants to know what was typed.
 	if cfg.printQuery {
-		fmt.Fprintln(stdout, res.Query)
+		if _, err := fmt.Fprintln(stdout, res.Query); err != nil {
+			fmt.Fprintf(stderr, "fuzzyfinder: write stdout: %v\n", err)
+			return exitUsage
+		}
 	}
 	if findErr != nil {
 		return exitCancelled
@@ -161,7 +164,10 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		if !ok {
 			return exitNoMatch
 		}
-		fmt.Fprintln(stdout, item)
+		if _, err := fmt.Fprintln(stdout, item); err != nil {
+			fmt.Fprintf(stderr, "fuzzyfinder: write stdout: %v\n", err)
+			return exitUsage
+		}
 	}
 	return exitOK
 }

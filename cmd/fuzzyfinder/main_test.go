@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"flag"
 	"os"
 	"os/exec"
@@ -159,4 +160,25 @@ func TestUsage_ListsEveryFlag(t *testing.T) {
 		}
 		assert.ContainsString(t, usageText, " "+name, "%s is not in the help", name)
 	})
+}
+
+// failingWriter fails its first write only.
+type failingWriter struct{ bytes.Buffer }
+
+func (w *failingWriter) Write(p []byte) (int, error) {
+	if w.Cap() == 0 {
+		w.Grow(1)
+		return 0, errors.New("disk full")
+	}
+	return w.Buffer.Write(p)
+}
+
+// REGRESSION: ff exited 0 although the selection was never written.
+func TestRun_FailedWriteIsAnError(t *testing.T) {
+	for _, args := range [][]string{{"-1", "-q", "needle"}, {"-1", "-q", "needle", "--print-query"}} {
+		var stderr bytes.Buffer
+		code := run(args, strings.NewReader("hay\nneedle\n"), &failingWriter{}, &stderr)
+		assert.Equal(t, code, exitUsage)
+		assert.Equal(t, stderr.String(), "fuzzyfinder: write stdout: disk full\n")
+	}
 }
