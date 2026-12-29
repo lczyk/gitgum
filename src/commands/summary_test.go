@@ -3,9 +3,11 @@ package commands
 import (
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/lczyk/assert"
 	"github.com/lczyk/gitgum/internal/git"
+	"github.com/lczyk/gitgum/src/litescreen/grapheme"
 )
 
 func plainSummary(t *testing.T, files []git.DiffFile, width int) []string {
@@ -202,5 +204,42 @@ func TestRenderDiffSummary_DeepPathsKeepTheirBars(t *testing.T) {
 	assert.ContainsString(t, lines[0], "+")
 	for _, line := range lines {
 		assert.That(t, len(line) <= 80, "row should fit the width, got %d: %q", len(line), line)
+	}
+}
+
+// REGRESSION: names were measured and cut in bytes, so multi-byte ones moved the counts
+// out of line and could lose half a character.
+func TestRenderDiffSummary_WideNames(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{strings.Repeat("\u6f22", 30) + ".txt", strings.Repeat("\u00e9", 60) + ".txt", "e\u0301.txt"} {
+		for width := 30; width < 80; width++ {
+			lines := plainSummary(t, []git.DiffFile{{Path: name, Added: 1}, {Path: "a/quite-long-name.go", Added: 1}}, width)
+			assert.That(t, utf8.ValidString(lines[0]), "%q", lines[0])
+			left, _, _ := strings.Cut(lines[0], "|")
+			other, _, _ := strings.Cut(lines[1], "|")
+			assert.Equal(t, grapheme.Width(left), grapheme.Width(other), "%q at %d", lines[0], width)
+			assert.That(t, grapheme.Width(lines[0]) <= width, "%q at %d", lines[0], width)
+		}
+	}
+}
+
+func TestRenderDiffSummary_EscapesInNames(t *testing.T) {
+	t.Parallel()
+	lines := plainSummary(t, []git.DiffFile{{Path: "a\x1b[2Jb", Added: 1}}, 80)
+	assert.Equal(t, lines[0], ` a\x1b[2Jb | 1 +`)
+}
+
+// REGRESSION: a bar one column wide still drew both a plus and a minus.
+func TestRenderDiffSummary_BarFitsOrGoes(t *testing.T) {
+	t.Parallel()
+	for _, files := range [][]git.DiffFile{
+		{{Path: "dir/a.txt", Added: 1, Deleted: 1}, {Path: "dir/b.txt", Added: 30, Deleted: 2}},
+		{{Path: "dir/ab.txt", Added: 12}, {Path: "dir/cd.txt", Binary: true}},
+	} {
+		for width := 15; width < 40; width++ {
+			for _, line := range plainSummary(t, files, width)[:2] {
+				assert.That(t, len(line) <= width, "%q at %d", line, width)
+			}
+		}
 	}
 }

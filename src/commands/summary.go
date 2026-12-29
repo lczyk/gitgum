@@ -2,9 +2,12 @@ package commands
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/lczyk/gitgum/internal/git"
+	"github.com/lczyk/gitgum/internal/strutil"
+	"github.com/lczyk/gitgum/src/litescreen/grapheme"
 )
 
 // defaultSummaryWidth is what the layout assumes when there is no terminal to
@@ -72,14 +75,19 @@ func renderDiffSummary(files []git.DiffFile, width int, color bool) string {
 			binary:  f.Binary,
 		}
 		rows = append(rows, row)
-		nameWidth = max(nameWidth, len(row.name))
+		nameWidth = max(nameWidth, grapheme.Width(row.name))
 		countWidth = max(countWidth, len(fmt.Sprint(row.total)))
 		maxTotal = max(maxTotal, row.total)
 		added += f.Added
 		deleted += f.Deleted
 	}
 
-	nameWidth = min(nameWidth, max(min(maxSummaryName, width-minSummaryTail), 10))
+	statWidth := countWidth
+	if slices.ContainsFunc(rows, func(r summaryRow) bool { return r.binary }) {
+		statWidth = max(statWidth, len("Bin"))
+	}
+	room := max(width-minSummaryTail, min(10, width-statWidth-4), 4)
+	nameWidth = min(nameWidth, maxSummaryName, room)
 
 	// " name | count bar": the constant is the leading space, the " | "
 	// separator and the space before the bar.
@@ -87,7 +95,8 @@ func renderDiffSummary(files []git.DiffFile, width int, color bool) string {
 
 	var b strings.Builder
 	for _, row := range rows {
-		fmt.Fprintf(&b, " %-*s | ", nameWidth, elidePath(row.name, nameWidth))
+		name := elidePath(row.name, nameWidth)
+		b.WriteString(" " + name + strings.Repeat(" ", max(0, nameWidth-grapheme.Width(name))) + " | ")
 		if row.binary {
 			b.WriteString("Bin\n")
 			continue
@@ -112,7 +121,7 @@ func summaryName(f git.DiffFile) string {
 	if note := modeNote(f); note != "" {
 		name += " " + note
 	}
-	return name
+	return strutil.Printable(name)
 }
 
 // elidePath shortens a path from the front to fit the column, marking the cut
@@ -123,10 +132,20 @@ func summaryName(f git.DiffFile) string {
 // remainder starts at a directory rather than mid-name.
 func elidePath(p string, width int) string {
 	const ellipsis = "..."
-	if len(p) <= width || width <= len(ellipsis) {
+	drop := grapheme.Width(p) - width
+	if drop <= 0 || width <= len(ellipsis) {
 		return p
 	}
-	tail := p[len(p)-(width-len(ellipsis)):]
+	drop += len(ellipsis)
+	cut := 0
+	for cluster, w := range grapheme.All(p) {
+		if drop <= 0 {
+			break
+		}
+		drop -= w
+		cut += len(cluster)
+	}
+	tail := p[cut:]
 	if i := strings.IndexByte(tail, '/'); i >= 0 {
 		tail = tail[i:]
 	}
@@ -222,6 +241,9 @@ func summaryBar(row summaryRow, maxTotal, barWidth int, color bool) string {
 		cells = max(scale(row.total, barWidth, maxTotal), 1)
 	}
 	plus, minus := split(row.added, row.deleted, cells)
+	if plus+minus > barWidth {
+		return ""
+	}
 	if color {
 		return paint(ansiGreen, strings.Repeat("+", plus)) + paint(ansiRed, strings.Repeat("-", minus))
 	}
