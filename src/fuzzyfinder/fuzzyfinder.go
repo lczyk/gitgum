@@ -528,8 +528,8 @@ func (f *finder) _draw() {
 	// row; the prompt and query render to its right separated by a small gap.
 	// Numerators are left-padded with grey '0's (and the page section is shown
 	// even for one page) so the rendered width stays constant as the user types
-	// -- the prompt column doesn't jump around. Without room for all of it, none
-	// of it is drawn.
+	// -- the prompt column doesn't jump around. What there is no room for is left
+	// out, the page section first.
 	totalItems := len(f.state.items)
 	matchedCount := len(f.state.matched)
 	tw := len(fmt.Sprintf("%d", totalItems))
@@ -572,15 +572,19 @@ func (f *finder) _draw() {
 		return r
 	}, f.opt.Prompt)
 	room := width - numberPromptGap - minQueryCols - grapheme.Width(prompt)
-	if room >= 2*tw+2*pw+len("/")*2+len(pageLabel) {
+	countWidth := 2*tw + len("/")
+	if room >= countWidth {
 		emitPadded(matchedCount, tw)
 		emit("/", yellow)
 		emit(fmt.Sprintf("%d", totalItems), yellow)
+	}
+	if room >= countWidth+len(pageLabel)+2*pw+len("/") {
 		emit(pageLabel, yellow)
 		emitPadded(page, pw)
 		emit("/", yellow)
 		emitPadded(totalPages, pw)
-	} else if room < 0 {
+	}
+	if room < 0 {
 		prompt = grapheme.Truncate(prompt, max(room+grapheme.Width(prompt), 0), "..")
 	}
 	if f.state.loading {

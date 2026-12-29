@@ -10,7 +10,8 @@ import (
 )
 
 // minQueryCols is the width kept for the query, cursor included, if the screen
-// has it. The counts are left out to make room, and then the prompt is cut.
+// has it. The page indicator, then the counts are left out to make room, and then
+// the prompt is cut.
 const minQueryCols = 10
 
 // drawQueryLocked draws the part of the query around the cursor from column col

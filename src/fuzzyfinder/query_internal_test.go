@@ -99,7 +99,9 @@ func TestQuery_GetsRoomBeforeCountsAndPrompt(t *testing.T) {
 		want string
 	}{
 		{36, "1/1  page 1/1  switch to: abc"},
-		{35, "  switch to: abc"},
+		{35, "1/1  switch to: abc"},
+		{26, "1/1  switch to: abc"},
+		{25, "  switch to: abc"},
 		{23, "  switch to: abc"},
 		{18, "  swit..abc"},
 		{12, "  abc"},
