@@ -3,14 +3,14 @@
 // directly so the process's stdin/stdout remain free for piping, and
 // implements the subset of the tcell.Screen surface a cell-grid TUI needs:
 // Init/Fini/Size/SetContent/Clear/Show/Sync/ShowCursor/HideCursor/
-// EnablePaste/DisablePaste/ChannelEvents. No terminfo: the output is the
-// xterm dialect (CSI cursor moves, SGR, DEC private modes 1049/25/7/2026/
-// 2004), which every terminal in current use speaks; unknown private modes
-// are ignored by the terminals that lack them. Input covers UTF-8 runes,
-// the control bytes, Alt as an ESC prefix, the CSI/SS3 editing, arrow and
-// function keys with xterm modifiers, and bracketed paste. Suspend/Resume
-// hand the terminal to a child process and take it back. There is no mouse
-// support.
+// EnablePaste/DisablePaste/EnableMouse/DisableMouse/ChannelEvents. No
+// terminfo: the output is the xterm dialect (CSI cursor moves, SGR, DEC
+// private modes 1049/25/7/2026/2004 and 1000/1002/1003/1006 for the mouse),
+// which every terminal in current use speaks; unknown private modes are
+// ignored by the terminals that lack them. Input covers UTF-8 runes, the control bytes, Alt as an ESC
+// prefix, the CSI/SS3 editing, arrow and function keys with xterm modifiers,
+// bracketed paste and the mouse. Suspend/Resume hand the terminal to a child
+// process and take it back.
 //
 // The renderer was developed based on fzf's LightRenderer (junegunn/fzf,
 // src/tui/light.go). The architecture, ANSI handling approach, and several
@@ -55,10 +55,12 @@ type hooks struct {
 	// user typed before the screen was ready -- Init replays it into the key
 	// stream instead of dropping it.
 	queryCursor func() (row, col int, pending []byte)
-	closeIO     func()
-	notifyWinch func(chan<- os.Signal)
-	notifySig   func(chan<- os.Signal)
-	stopSignal  func(chan<- os.Signal)
+	// discardInput drops input that is waiting or just about to arrive.
+	discardInput func()
+	closeIO      func()
+	notifyWinch  func(chan<- os.Signal)
+	notifySig    func(chan<- os.Signal)
+	stopSignal   func(chan<- os.Signal)
 	// raiseSignal sends sig to the process after the screen has withdrawn
 	// its own registration, so whoever else listens for it decides what
 	// happens; with nobody listening the default action ends the process.
@@ -84,9 +86,10 @@ func realHooks(in *os.File, out *os.File) hooks {
 			}
 			return w, h
 		},
-		queryCursor: func() (int, int, []byte) { return queryCursorPos(in, out) },
-		closeIO:     func() { in.Close(); out.Close() },
-		notifyWinch: func(ch chan<- os.Signal) { signal.Notify(ch, syscall.SIGWINCH) },
+		queryCursor:  func() (int, int, []byte) { return queryCursorPos(in, out) },
+		discardInput: func() { discardInput(fd) },
+		closeIO:      func() { in.Close(); out.Close() },
+		notifyWinch:  func(ch chan<- os.Signal) { signal.Notify(ch, syscall.SIGWINCH) },
 		notifySig: func(ch chan<- os.Signal) {
 			// SIGHUP is left alone, as there is no terminal left to restore.
 			// Catching an ignored signal would undo the ignore.
@@ -346,6 +349,13 @@ type Screen struct {
 	// paste records whether bracketed paste mode is wanted. Applied by Init,
 	// toggled by EnablePaste/DisablePaste, undone by cleanup. Guarded by mu.
 	paste bool
+
+	// mouse holds the mouse events wanted, 0 for none, kept across Suspend
+	// like paste. mouseHeld is set while a button pressed inside the region is
+	// down. mouseUsed is set once the mouse has been on. Guarded by mu.
+	mouse     tcell.MouseFlags
+	mouseHeld bool
+	mouseUsed bool
 
 	winch chan os.Signal
 
@@ -786,14 +796,15 @@ func NewWithOptions(opts Options) (*Screen, error) {
 // headlessHooks returns hooks with no /dev/tty / signal side effects.
 func headlessHooks(size func() (int, int)) hooks {
 	return hooks{
-		enterRaw:    func() (func(), error) { return func() {}, nil },
-		getSize:     size,
-		queryCursor: func() (int, int, []byte) { return 0, 0, nil },
-		closeIO:     func() {},
-		notifyWinch: func(chan<- os.Signal) {},
-		notifySig:   func(chan<- os.Signal) {},
-		stopSignal:  func(chan<- os.Signal) {},
-		raiseSignal: func(os.Signal) {},
+		enterRaw:     func() (func(), error) { return func() {}, nil },
+		getSize:      size,
+		queryCursor:  func() (int, int, []byte) { return 0, 0, nil },
+		discardInput: func() {},
+		closeIO:      func() {},
+		notifyWinch:  func(chan<- os.Signal) {},
+		notifySig:    func(chan<- os.Signal) {},
+		stopSignal:   func(chan<- os.Signal) {},
+		raiseSignal:  func(os.Signal) {},
 	}
 }
 
@@ -1066,8 +1077,8 @@ func (s *Screen) cleanup() {
 	})
 }
 
-// handBack undoes the terminal state takeOver set up: paste mode, the
-// region or alt screen, raw mode. Caller holds mu. Without a grid nothing
+// handBack undoes the terminal state takeOver set up: paste and mouse mode,
+// the region or alt screen, raw mode. Caller holds mu. Without a grid nothing
 // was drawn, so nothing is written: a signal queued while a failed Init
 // withdraws its registration still runs cleanup.
 func (s *Screen) handBack() {
@@ -1075,9 +1086,16 @@ func (s *Screen) handBack() {
 		if s.paste {
 			s.out.Write([]byte(disablePaste))
 		}
+		if s.mouse != 0 {
+			s.out.Write([]byte(mouseOff))
+			s.mouseHeld = false
+		}
 		s.out.Write(finiSequence(s.fullscreen, s.yOrigin))
 		if s.partialCol > 0 {
 			fmt.Fprintf(s.out, "\x1b[%d;%dH", s.yOrigin, s.partialCol)
+		}
+		if s.mouseUsed {
+			s.discardInput()
 		}
 	}
 	if s.restore != nil {
@@ -1088,8 +1106,8 @@ func (s *Screen) handBack() {
 
 // takeOver sets the terminal up for drawing: raw mode is already entered by
 // the caller; this lays out the region for the current size and cursor
-// position, applies paste mode, and installs or invalidates the grid. Caller
-// holds mu, and has set pending.
+// position, applies paste and mouse mode, and installs or invalidates the
+// grid. Caller holds mu, and has set pending.
 func (s *Screen) takeOver(termW, termH, cursorRow, cursorCol int) {
 	if cursorCol-1 <= len(s.pending) {
 		// Nothing left of the cursor but the echo of the type-ahead, which is
@@ -1113,6 +1131,9 @@ func (s *Screen) takeOver(termW, termH, cursorRow, cursorCol int) {
 	s.cursorVisible = false
 	if s.paste {
 		s.out.Write([]byte(enablePaste))
+	}
+	if s.mouse != 0 {
+		s.out.Write([]byte(mouseOn(s.mouse)))
 	}
 }
 
@@ -1350,6 +1371,13 @@ func (s *Screen) setPaste(on bool, seq string) {
 		return
 	}
 	s.paste = on
+	s.writeIfLive(seq)
+}
+
+// writeIfLive sends seq while the screen owns the terminal. A mode set before
+// Init or while suspended is applied by takeOver instead.
+// Caller holds mu.
+func (s *Screen) writeIfLive(seq string) {
 	if s.fb != nil && !s.done && !s.suspended {
 		s.out.Write([]byte(seq))
 	}
@@ -1456,6 +1484,9 @@ func (s *Screen) ChannelEvents(out chan<- tcell.Event, quit <-chan struct{}) {
 				return
 			}
 			ev := parseEvent(b, bytesCh)
+			if m, ok := ev.(*tcell.EventMouse); ok {
+				ev = s.locateMouse(m)
+			}
 			if ev != nil {
 				select {
 				case out <- ev:
@@ -1692,8 +1723,9 @@ func withAlt(ev tcell.Event) tcell.Event {
 }
 
 // parseCSI reads bytes after "ESC [" until a final byte (0x40-0x7e) and
-// dispatches to a tcell key. Recognised: arrows, Home, End, PgUp, PgDn,
-// Insert, Delete, F1-F12. With nothing after it, "ESC [" is Alt-[.
+// returns the tcell event they stand for. Recognised: arrows, Home, End, PgUp, PgDn,
+// Insert, Delete, F1-F12, paste markers and mouse reports. With nothing after
+// it, "ESC [" is Alt-[.
 func parseCSI(ch <-chan byte) tcell.Event {
 	var params []byte
 	cut := func() tcell.Event {
@@ -1725,6 +1757,9 @@ func parseCSI(ch <-chan byte) tcell.Event {
 }
 
 func mapCSI(params string, final byte) tcell.Event {
+	if report, ok := strings.CutPrefix(params, "<"); ok && (final == 'M' || final == 'm') {
+		return parseMouse(report, final)
+	}
 	// xterm encodes modifiers as a second parameter: "1;<mod>" before the
 	// letter finals (the 1 is a placeholder), "<key>;<mod>" before '~'.
 	// Codes: 2=shift, 3=alt, 4=shift+alt, 5=ctrl, 6=shift+ctrl, 7=alt+ctrl,

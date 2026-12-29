@@ -293,3 +293,26 @@ func TestTreeCommand_Reverse(t *testing.T) {
 	assert.That(t, idxC < idxB, "with --reverse, newest (Add C) should come before older (Add B)")
 	assert.That(t, idxB < idxA, "with --reverse, Add B should come before Add A")
 }
+
+func TestHandleWatchWheel(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		buttons  tcell.ButtonMask
+		scrolled bool
+		off      int
+	}{
+		{"up", tcell.WheelUp, true, 7},
+		{"down", tcell.WheelDown, true, 13},
+		{"click", tcell.Button1, false, 10},
+		{"release", tcell.ButtonNone, false, 10},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			off, tail := 10, true
+			ev := tcell.NewEventMouse(3, 4, tc.buttons, tcell.ModNone)
+			assert.Equal(t, handleWatchWheel(ev, &off, &tail), tc.scrolled)
+			assert.Equal(t, off, tc.off)
+			assert.Equal(t, tail, !tc.scrolled)
+		})
+	}
+}

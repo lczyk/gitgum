@@ -13,25 +13,26 @@ import (
 	ff "github.com/lczyk/gitgum/src/fuzzyfinder"
 )
 
-// frameScreen records the last frame shown and delivers only the keys a test
-// presses, so a test can change the feed under an open picker and watch the
+// frameScreen records the last frame shown and delivers only the events a test
+// sends, so a test can change the feed under an open picker and watch the
 // result land before deciding what to press.
 type frameScreen struct {
-	mu    sync.Mutex
-	grid  [10][40]rune
-	frame string
-	keys  chan tcell.Key
+	mu     sync.Mutex
+	grid   [10][40]rune
+	frame  string
+	events chan tcell.Event
+	mouse  []tcell.MouseFlags
 }
 
 func newFrameScreen(t *testing.T) *frameScreen {
-	s := &frameScreen{keys: make(chan tcell.Key, 8)}
-	t.Cleanup(func() { close(s.keys) })
+	s := &frameScreen{events: make(chan tcell.Event, 64)}
+	t.Cleanup(func() { close(s.events) })
 	return s
 }
 
 func (s *frameScreen) press(keys ...tcell.Key) {
 	for _, k := range keys {
-		s.keys <- k
+		s.events <- tcell.NewEventKey(k, rune(k), tcell.ModNone)
 	}
 }
 
@@ -84,8 +85,8 @@ func (s *frameScreen) hides(item string) bool {
 }
 
 func (s *frameScreen) ChannelEvents(ch chan<- tcell.Event, quit <-chan struct{}) {
-	for k := range s.keys {
-		ch <- tcell.NewEventKey(k, rune(k), tcell.ModNone)
+	for ev := range s.events {
+		ch <- ev
 	}
 }
 

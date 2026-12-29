@@ -19,6 +19,13 @@ type Opt struct {
 	// Multi lets the user select multiple items via Tab. When false, the
 	// result carries at most one element.
 	Multi bool
+	// Mouse turns the mouse on: the wheel moves the cursor, a click moves the
+	// cursor to an item, and clicking the cursor's item picks it. With Multi, a
+	// right click moves the cursor to an item and toggles it. Off by default,
+	// since selecting text then needs shift held and the wheel no longer
+	// scrolls the terminal's history. A Screen without an EnableMouse method
+	// must turn on mouse reports by itself.
+	Mouse bool
 	// Height controls inline rendering. Counts item rows only -- the prompt
 	// and number-line (and header, when set) are drawn in addition.
 	//   0   fullscreen (alt-screen)

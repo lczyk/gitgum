@@ -12,6 +12,7 @@ _ff() {
         '--reverse[Render prompt at top]' \
         '--height=[Number of rows to occupy]:rows:_default' \
         '--ansi[Render ANSI SGR colour escapes from input items]' \
+        '--mouse[Move and pick with the mouse]' \
         "--no-negate[Disable fzf-style '!foo' negative needles]" \
         '--completion=[Print shell completion script]:shell:(bash fish zsh nu)' \
         '(-v --version)'{-v,--version}'[Show version]' \

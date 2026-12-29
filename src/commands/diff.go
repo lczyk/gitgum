@@ -246,6 +246,7 @@ func (d *DiffCommand) runWatch() error {
 		return fmt.Errorf("init screen: %w", err)
 	}
 	defer scr.Fini()
+	scr.EnableMouse(tcell.MouseButtonEvents)
 
 	events := make(chan tcell.Event)
 	quit := make(chan struct{})
@@ -415,6 +416,10 @@ func (d *DiffCommand) runWatch() error {
 			switch ev := ev.(type) {
 			case *tcell.EventResize:
 				redraw()
+			case *tcell.EventMouse:
+				if handleWatchWheel(ev, &scrollOffset, &tailMode) {
+					redraw()
+				}
 			case *tcell.EventKey:
 				_, h := scr.Size()
 				switch {

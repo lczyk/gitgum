@@ -157,7 +157,7 @@ var bins = []binSpec{
 		render:  completions.RenderFuzzyfinder,
 		bashFn:  "_ff_completion",
 		cases: []completionCase{
-			{"flags", []string{"-"}, []string{"--multi", "--query", "--prompt", "--header", "--select-1", "--fast", "--print-query", "--reverse", "--height", "--completion"}, nil},
+			{"flags", []string{"-"}, []string{"--multi", "--query", "--prompt", "--header", "--select-1", "--fast", "--print-query", "--reverse", "--height", "--mouse", "--completion"}, nil},
 			{"completion shells", []string{"--completion", ""}, []string{"bash", "fish", "zsh", "nu"}, nil},
 		},
 		nuHelp: []nuHelpCase{{"", []string{"multi", "query", "completion"}}},

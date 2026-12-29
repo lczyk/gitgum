@@ -556,12 +556,13 @@ func stubHooks(termW, termH int, restoreCalled *bool, raised *os.Signal) hooks {
 				}
 			}, nil
 		},
-		getSize:     func() (int, int) { return termW, termH },
-		queryCursor: func() (int, int, []byte) { return 0, 0, nil },
-		closeIO:     func() {},
-		notifyWinch: func(chan<- os.Signal) {},
-		notifySig:   func(chan<- os.Signal) {},
-		stopSignal:  func(chan<- os.Signal) {},
+		getSize:      func() (int, int) { return termW, termH },
+		queryCursor:  func() (int, int, []byte) { return 0, 0, nil },
+		discardInput: func() {},
+		closeIO:      func() {},
+		notifyWinch:  func(chan<- os.Signal) {},
+		notifySig:    func(chan<- os.Signal) {},
+		stopSignal:   func(chan<- os.Signal) {},
 		raiseSignal: func(sig os.Signal) {
 			if raised != nil {
 				*raised = sig

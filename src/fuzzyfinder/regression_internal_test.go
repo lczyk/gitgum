@@ -508,3 +508,32 @@ func TestRegressionCursorRowFollowsAShrinkingList(t *testing.T) {
 	assert.Equal(t, f.state.y, 10)
 	assert.Equal(t, f.state.cursorY, 1)
 }
+
+// Regression: with no room for items, a row just off the screen counted as
+// the first item's.
+func TestRegressionNoItemOffTheScreen(t *testing.T) {
+	for _, reverse := range []bool{false, true} {
+		f := newDeltaFinder(t, []string{"a"}, false)
+		f.opt = &Opt{Reverse: reverse}
+		for _, row := range []int{-1, 0, 1} {
+			_, ok := f.matchAtLocked(row, 1, 1)
+			assert.That(t, !ok, "row %d, reverse %v", row, reverse)
+		}
+	}
+}
+
+// The list can change under a held button. Regression: the release picked
+// whatever had moved into the row.
+func TestRegressionItemMovesUnderTheButton(t *testing.T) {
+	const height, page = 10, 9
+	press := tcell.NewEventMouse(5, 8, tcell.Button1, tcell.ModNone)
+	release := tcell.NewEventMouse(5, 8, tcell.ButtonNone, tcell.ModNone)
+	f := newDeltaFinder(t, []string{"first", "second"}, false)
+
+	assert.NoError(t, f.mouseLocked(press, height, page))
+	f.applyDelta(delta{removed: []ID{0}})
+	assert.NoError(t, f.mouseLocked(release, height, page))
+
+	assert.NoError(t, f.mouseLocked(press, height, page))
+	assert.Error(t, f.mouseLocked(release, height, page), errEntered)
+}

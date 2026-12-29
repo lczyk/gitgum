@@ -8,6 +8,7 @@ complete -c __GITGUM_CMD__ -l print-query -d 'Print the query as the first outpu
 complete -c __GITGUM_CMD__ -l reverse -d 'Render prompt at top'
 complete -c __GITGUM_CMD__ -l height -d 'Number of rows to occupy' -r
 complete -c __GITGUM_CMD__ -l ansi -d 'Render ANSI SGR colour escapes from input items'
+complete -c __GITGUM_CMD__ -l mouse -d 'Move and pick with the mouse'
 complete -c __GITGUM_CMD__ -l no-negate -d "Disable fzf-style '!foo' negative needles"
 complete -c __GITGUM_CMD__ -l completion -d 'Print shell completion script' -r -f -a 'bash fish zsh nu'
 complete -c __GITGUM_CMD__ -s v -l version -d 'Show version'

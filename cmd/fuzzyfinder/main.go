@@ -253,6 +253,7 @@ func defineFlags(fs *flag.FlagSet, cfg *config) *bool {
 	fs.BoolVar(&cfg.opt.Reverse, "reverse", false, "render prompt at the top with items growing downward")
 	fs.IntVar(&cfg.opt.Height, "height", 0, "occupy only N rows of the terminal instead of fullscreen; preserves prior terminal output above the picker. 0 = fullscreen, N>0 = exact rows, N<0 = terminal_rows + N")
 	fs.BoolVar(&cfg.opt.Ansi, "ansi", false, "render ANSI SGR colour escapes from input items in the picker (default: strip)")
+	fs.BoolVar(&cfg.opt.Mouse, "mouse", false, "move and pick with the mouse")
 	fs.StringVar(&cfg.completion, "completion", "", "print shell completion script for the given shell (bash, fish, zsh, or nu) and exit")
 	return fs.Bool("no-negate", false, "disable fzf-style '!foo' negative needles (treat '!' as a literal char)")
 }
@@ -305,6 +306,11 @@ Options:
                          N<0   terminal_rows + N
       --ansi           Render ANSI colour escapes from the input items, and keep
                        them in the output. By default they are stripped.
+      --mouse          Move and pick with the mouse. The wheel moves the cursor,
+                       a click moves it to an item, and a click on the item
+                       under the cursor picks it. With --multi, a right click
+                       toggles an item. While the picker is open, hold shift to
+                       select text in the terminal.
       --no-negate      Disable fzf-style negative needles. By default a query
                        word like '!foo' excludes items containing "foo"; with
                        this flag '!' is matched literally.

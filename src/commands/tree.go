@@ -76,6 +76,7 @@ func (t *TreeCommand) runWatch(maxCount int) error {
 		return fmt.Errorf("init screen: %w", err)
 	}
 	defer scr.Fini()
+	scr.EnableMouse(tcell.MouseButtonEvents)
 
 	events := make(chan tcell.Event)
 	quit := make(chan struct{})
@@ -133,6 +134,10 @@ func (t *TreeCommand) runWatch(maxCount int) error {
 			switch ev := ev.(type) {
 			case *tcell.EventResize:
 				redraw()
+			case *tcell.EventMouse:
+				if handleWatchWheel(ev, &scrollOffset, &tailMode) {
+					redraw()
+				}
 			case *tcell.EventKey:
 				_, h := scr.Size()
 				if !handleWatchKey(ev, &scrollOffset, &tailMode, h) {
@@ -177,6 +182,24 @@ func handleWatchKey(ev *tcell.EventKey, scrollOffset *int, tailMode *bool, scree
 		*scrollOffset -= page
 		*tailMode = false
 	}
+	return true
+}
+
+// wheelLines is how far one notch of the mouse wheel scrolls a watch view.
+const wheelLines = 3
+
+// handleWatchWheel applies a wheel event to the watch-mode scroll state.
+// Returns false for other mouse events.
+func handleWatchWheel(ev *tcell.EventMouse, scrollOffset *int, tailMode *bool) bool {
+	switch {
+	case ev.Buttons()&tcell.WheelUp != 0:
+		*scrollOffset -= wheelLines
+	case ev.Buttons()&tcell.WheelDown != 0:
+		*scrollOffset += wheelLines
+	default:
+		return false
+	}
+	*tailMode = false
 	return true
 }
 

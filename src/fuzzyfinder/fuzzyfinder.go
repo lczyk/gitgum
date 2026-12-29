@@ -77,6 +77,11 @@ type state struct {
 	// loading is set while the feed is still open; spin is the spinner frame.
 	loading bool
 	spin    int
+	// clickArmed is set by a left press on the cursor's item and cleared by the
+	// next mouse event. A release only picks when clickID, the item that was
+	// pressed, is still on that row.
+	clickArmed bool
+	clickID    ID
 
 	input []rune
 
@@ -199,6 +204,9 @@ func (f *finder) initFinder(entries []entry, opt Opt) error {
 		eventsChan := make(chan tcell.Event)
 		go f.term.ChannelEvents(eventsChan, nil)
 		f.termEventsChan = eventsChan
+	}
+	if m, ok := f.term.(mouseScreen); ok && opt.Mouse {
+		m.EnableMouse(tcell.MouseButtonEvents)
 	}
 
 	f.opt = &opt
@@ -928,18 +936,9 @@ func (f *finder) readKey(ctx context.Context) error {
 			if len(f.state.matched) == 0 {
 				return nil
 			}
-			idx := f.state.matched[f.state.y]
 			// Unselectable items can't be toggled, but Tab still advances the
 			// cursor like a normal item.
-			if !f.unselectableLocked(idx) {
-				id := f.state.ids[idx]
-				if _, ok := f.state.selection[id]; ok {
-					delete(f.state.selection, id)
-				} else {
-					f.state.selection[id] = f.state.selectionIdx
-					f.state.selectionIdx++
-				}
-			}
+			f.toggleLocked(f.state.matched[f.state.y])
 			f.scrollAwayFromPrompt(pageSize, len(f.state.matched))
 		default:
 			// Only a plain rune types. Ctrl-letter events carry the letter as
@@ -958,6 +957,10 @@ func (f *finder) readKey(ctx context.Context) error {
 				f.state.cursorX += runewidth.RuneWidth(e.Rune())
 				f.state.x++
 			}
+		}
+	case *tcell.EventMouse:
+		if f.opt.Mouse {
+			return f.mouseLocked(e, screenHeight, pageSize)
 		}
 	case *tcell.EventResize:
 		f.term.Clear()
