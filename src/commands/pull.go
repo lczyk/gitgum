@@ -8,6 +8,7 @@ import (
 
 	"github.com/lczyk/gitgum/internal/git"
 	"github.com/lczyk/gitgum/internal/pr"
+	"github.com/lczyk/gitgum/internal/ui"
 )
 
 type PullCommand struct {
@@ -285,7 +286,7 @@ func (p *PullCommand) pullUpstream(currentBranch, upstream string) error {
 		return err
 	}
 
-	localCommit, err := p.repo().GetCommitHash(currentBranch)
+	localCommit, err := p.repo().GetCommitHash(git.BranchRev(currentBranch))
 	if err != nil {
 		return fmt.Errorf("getting local commit: %w", err)
 	}
@@ -306,7 +307,7 @@ func (p *PullCommand) pullUpstream(currentBranch, upstream string) error {
 	//   - strictly ahead: nothing upstream to integrate at all.
 	//   - diverged (each side has unique commits): the mode changes the result,
 	//     so ask.
-	ahead, behind, err := p.repo().AheadBehind(currentBranch, upstream)
+	ahead, behind, err := p.repo().AheadBehind(git.BranchRev(currentBranch), upstream)
 	if err != nil {
 		return fmt.Errorf("checking divergence: %w", err)
 	}
@@ -348,7 +349,7 @@ func (p *PullCommand) pullUpstream(currentBranch, upstream string) error {
 	// compact-summary) rather than git's plain --stat, which Integrate
 	// suppresses. Best-effort: a pull that succeeded is not failed by a
 	// diff-render hiccup.
-	if newCommit, err := p.repo().GetCommitHash(currentBranch); err == nil && newCommit != localCommit {
+	if newCommit, err := p.repo().GetCommitHash(git.BranchRev(currentBranch)); err == nil && newCommit != localCommit {
 		if summary, derr := diffSummary(p.repo(), 0, localCommit+".."+newCommit); derr == nil && summary != "" {
 			fmt.Fprintln(p.out(), summary)
 		}
@@ -416,7 +417,7 @@ func (p *PullCommand) pullPR(branch string, m pr.Meta) error {
 		return err
 	}
 
-	local, err := p.repo().GetCommitHash(branch)
+	local, err := p.repo().GetCommitHash(git.BranchRev(branch))
 	if err != nil {
 		return fmt.Errorf("getting local commit: %w", err)
 	}
@@ -431,7 +432,7 @@ func (p *PullCommand) pullPR(branch string, m pr.Meta) error {
 
 	// Does the branch carry commits the fetched head lacks? If not, the fetched
 	// head is a descendant and moving to it is a clean fast-forward.
-	localAhead, err := p.repo().IsBranchAheadOfRemote(branch, "FETCH_HEAD")
+	localAhead, err := p.repo().IsBranchAheadOfRemote(git.BranchRev(branch), fetched)
 	if err != nil {
 		return fmt.Errorf("checking divergence: %w", err)
 	}
@@ -449,13 +450,30 @@ func (p *PullCommand) pullPR(branch string, m pr.Meta) error {
 		}
 	}
 
-	cleanup, err := handleDirtyTree(&p.cmdIO, "pull")
+	applyDirty, err := decideDirtyTree(&p.cmdIO, "pull")
 	if err != nil {
 		return err
 	}
+	intr := catchInterrupts()
+	defer intr.stop()
+	cleanup, err := applyDirty()
+	if err != nil {
+		return intr.or(err)
+	}
 	defer cleanup()
+	if intr.seen() {
+		return ui.ErrCancelled
+	}
 
-	if err := p.repo().ResetHard("FETCH_HEAD"); err != nil {
+	// --keep, since --hard would overwrite an untracked file that the PR also has.
+	if err := intr.after(p.repo().ResetKeep(fetched)); err != nil {
+		if uerr := p.repo().ResetHard(local); uerr != nil {
+			return undoFailed(err, "putting '%s' back failed too (%v): restore it by hand with git reset --hard %s",
+				localRef(branch), uerr, local)
+		}
+		if errors.Is(err, ui.ErrCancelled) {
+			return err
+		}
 		return fmt.Errorf("resetting to PR head: %w", err)
 	}
 
@@ -537,7 +555,7 @@ func (p *PullCommand) undoIntegrate(currentBranch string, mode git.PullMode, bef
 		fmt.Fprintf(p.err(), "The %s stopped part-way; aborted it, so '%s' is as it was.\n", mode, localRef(currentBranch))
 		return cause
 	}
-	now, err := p.repo().GetCommitHash(currentBranch)
+	now, err := p.repo().GetCommitHash(git.BranchRev(currentBranch))
 	if err == nil && now == before {
 		return cause
 	}

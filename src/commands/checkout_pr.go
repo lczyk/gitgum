@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/lczyk/gitgum/internal/git"
 	"github.com/lczyk/gitgum/internal/pr"
 	"github.com/lczyk/gitgum/internal/ui"
 )
@@ -122,96 +123,148 @@ func (c *CheckoutPRCommand) getPRRefs(remote string) ([]pr.Ref, error) {
 	return pr.ParseRefs(forge, stdout), nil
 }
 
-// checkoutPR lands on the PR's branch. Ctrl-C is caught for the whole of it so
-// a stash made on the way is popped again rather than left behind.
+// checkoutPR lands on the PR's branch. It asks all questions and fetches the PR before
+// it changes the working tree. If the landing fails or is cancelled, it puts the
+// branches back and pops its stash.
 func (c *CheckoutPRCommand) checkoutPR(remote string, prNumber int, prType string) error {
-	intr := catchInterrupts()
-	defer intr.stop()
-	return intr.or(c.landOnPR(remote, prNumber, prType))
-}
-
-func (c *CheckoutPRCommand) landOnPR(remote string, prNumber int, prType string) error {
+	r := c.repo()
 	meta := pr.Meta{Remote: remote, Number: prNumber, Type: prType}
 	branchName := pr.BranchName(remote, prNumber)
-	prRef := meta.FetchRef(pr.ForgeOf(c.repo(), remote))
 
-	if c.repo().BranchExists(branchName) {
-		confirmed, err := c.sel().Confirm(
+	exists, move := r.BranchExists(branchName), true
+	if exists {
+		var err error
+		if move, err = c.sel().Confirm(
 			fmt.Sprintf("'%s' already exists. Reset it to the latest PR state?", localRef(branchName)),
 			false,
-		)
-		if err != nil {
+		); err != nil {
 			return err
 		}
-		if !confirmed {
-			// Still a checkout, so the working tree gets the same guard the
-			// reset path below gets -- git would refuse to carry the changes
-			// over, and refusing is not the answer the prompt can offer.
-			cleanup, err := handleDirtyTree(&c.cmdIO, "checkout-pr")
-			if err != nil {
-				return err
-			}
-			defer cleanup()
-
-			if err := c.repo().Checkout(branchName); err != nil {
-				return fmt.Errorf("checking out existing '%s': %w", localRef(branchName), err)
-			}
-			// Backfill metadata in case the branch predates it, so a later
-			// `gg pull` can still update the PR.
-			if err := pr.WriteMeta(c.repo(), branchName, meta); err != nil {
-				return fmt.Errorf("recording PR metadata: %w", err)
-			}
-			fmt.Fprintf(c.out(), "Switched to existing '%s'.\n", localRef(branchName))
-			return nil
-		}
-
-		// The reset below is destructive, so deal with the working tree first.
-		cleanup, err := handleDirtyTree(&c.cmdIO, "checkout-pr")
-		if err != nil {
-			return err
-		}
-		defer cleanup()
-
-		fmt.Fprintf(c.out(), "Fetching PR #%d from %s...\n", prNumber, remote)
-		if err := c.repo().Fetch(remote, prRef); err != nil {
-			return fmt.Errorf("fetching PR: %w", err)
-		}
-
-		if err := c.repo().Checkout(branchName); err != nil {
-			return fmt.Errorf("checking out '%s': %w", localRef(branchName), err)
-		}
-
-		if err := c.repo().ResetHard("FETCH_HEAD"); err != nil {
-			return fmt.Errorf("resetting branch: %w", err)
-		}
-
-		if err := pr.WriteMeta(c.repo(), branchName, meta); err != nil {
-			return fmt.Errorf("recording PR metadata: %w", err)
-		}
-
-		fmt.Fprintf(c.out(), "Reset '%s' to PR #%d (%s).\n", localRef(branchName), prNumber, prType)
-		return nil
 	}
-
-	cleanup, err := handleDirtyTree(&c.cmdIO, "checkout-pr")
+	intr := catchInterrupts()
+	defer intr.stop()
+	var tip string
+	if move {
+		var err error
+		fmt.Fprintf(c.out(), "Fetching PR #%d from %s...\n", prNumber, remote)
+		if err := r.Fetch(remote, meta.FetchRef(pr.ForgeOf(r, remote))); err != nil {
+			return intr.or(fmt.Errorf("fetching PR: %w", err))
+		}
+		if tip, err = r.GetCommitHash("FETCH_HEAD"); err != nil {
+			return intr.or(fmt.Errorf("getting fetched PR commit: %w", err))
+		}
+	}
+	if intr.seen() {
+		return ui.ErrCancelled
+	}
+	// Asked after the fetch, or files made meanwhile would be discarded unlisted.
+	// Asked for a plain checkout too, since git refuses to switch if the changes
+	// conflict with the other branch.
+	applyDirty, err := decideDirtyTree(&c.cmdIO, "checkout-pr")
 	if err != nil {
-		return err
+		return intr.or(err)
+	}
+	back, err := c.wayBack(branchName, exists, tip)
+	if err != nil {
+		return intr.or(err)
+	}
+	cleanup, err := applyDirty()
+	if err != nil {
+		return intr.or(err)
 	}
 	defer cleanup()
-
-	fmt.Fprintf(c.out(), "Fetching PR #%d from %s...\n", prNumber, remote)
-	if err := c.repo().Fetch(remote, prRef); err != nil {
-		return fmt.Errorf("fetching PR: %w", err)
+	if intr.seen() {
+		return ui.ErrCancelled
 	}
 
-	if err := c.repo().CheckoutNewBranch(branchName, "FETCH_HEAD"); err != nil {
+	if err := intr.after(c.landOnPR(branchName, tip, exists, meta)); err != nil {
+		return back(err)
+	}
+	switch {
+	case !exists:
+		fmt.Fprintf(c.out(), "Checked out PR #%d (%s) as '%s'.\n", prNumber, prType, localRef(branchName))
+	case move:
+		fmt.Fprintf(c.out(), "Reset '%s' to PR #%d (%s).\n", localRef(branchName), prNumber, prType)
+	default:
+		fmt.Fprintf(c.out(), "Switched to existing '%s'.\n", localRef(branchName))
+	}
+	return nil
+}
+
+// landOnPR creates or checks out branchName, moves it to tip if one is given, and
+// records its PR so that a later gg pull can update it.
+func (c *CheckoutPRCommand) landOnPR(branchName, tip string, exists bool, meta pr.Meta) error {
+	r := c.repo()
+	if exists {
+		if err := r.Checkout(branchName); err != nil {
+			return fmt.Errorf("checking out '%s': %w", localRef(branchName), err)
+		}
+		if tip != "" {
+			// --keep, since --hard would overwrite an untracked file that the PR also has.
+			if err := r.ResetKeep(tip); err != nil {
+				return fmt.Errorf("resetting branch: %w", err)
+			}
+		}
+	} else if err := r.CheckoutNewBranch(branchName, tip); err != nil {
 		return fmt.Errorf("creating and checking out branch: %w", err)
 	}
-
-	if err := pr.WriteMeta(c.repo(), branchName, meta); err != nil {
+	if err := pr.WriteMeta(r, branchName, meta); err != nil {
 		return fmt.Errorf("recording PR metadata: %w", err)
 	}
-
-	fmt.Fprintf(c.out(), "Checked out PR #%d (%s) as '%s'.\n", prNumber, prType, localRef(branchName))
 	return nil
+}
+
+// wayBack records where HEAD and the PR's branch are, and returns the undo of
+// landOnPR. The undo can reset hard, since checkoutPR puts tracked changes away
+// before it calls landOnPR.
+func (c *CheckoutPRCommand) wayBack(branchName string, exists bool, tip string) (func(cause error) error, error) {
+	r := c.repo()
+	from, err := r.GetCurrentBranch()
+	if err != nil {
+		if unborn, _ := r.Unborn(); unborn { // there is no commit to go back to
+			return func(cause error) error { return cause }, nil
+		}
+		return nil, fmt.Errorf("getting current branch: %w", err)
+	}
+	fromName := localRef(from)
+	if from == "HEAD" {
+		if from, err = r.GetCommitHash("HEAD"); err != nil {
+			return nil, fmt.Errorf("getting current commit: %w", err)
+		}
+		fromName = from
+	}
+	var before string
+	if exists {
+		if before, err = r.GetCommitHash(git.BranchRev(branchName)); err != nil {
+			return nil, fmt.Errorf("getting local commit: %w", err)
+		}
+	}
+	return func(cause error) error {
+		if exists {
+			now, err := r.GetCurrentBranch()
+			if err == nil && now == branchName {
+				err = r.ResetHard(before)
+			}
+			if err != nil {
+				return undoFailed(cause, "putting '%s' back failed too (%v): it was at %s", localRef(branchName), err, before)
+			}
+		}
+		if err := r.Checkout(from); err != nil {
+			return undoFailed(cause, "going back to '%s' failed too (%v)", fromName, err)
+		}
+		if exists {
+			return cause
+		}
+		now, err := r.BranchTip(branchName)
+		if err != nil {
+			return undoFailed(cause, "looking for '%s' to delete it again failed too (%v)", localRef(branchName), err)
+		}
+		// A branch at another commit was made by something else meanwhile.
+		if now == tip {
+			if _, stderr, err := r.RunWrite("branch", "-D", branchName); err != nil {
+				return undoFailed(cause, "deleting '%s' again failed too (%v): %s", localRef(branchName), err, strings.TrimSpace(stderr))
+			}
+		}
+		return cause
+	}, nil
 }

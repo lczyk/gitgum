@@ -366,3 +366,28 @@ func TestPullCommand_UpstreamGoneButNamesakeUnderAPrefix(t *testing.T) {
 	cmd := &PullCommand{cmdIO: cmdIO{Out: &strings.Builder{}, Err: &strings.Builder{}, UI: &stubSelector{}, Repo: git.Repo{Dir: local}}}
 	require.Error(t, cmd.Execute(nil), "does not exist on remote 'origin'")
 }
+
+// REGRESSION: ctrl-c while a PR branch was moved killed gg, and left the user's
+// changes in the stash.
+func TestPullCommand_PRInterruptPutsEverythingBack(t *testing.T) {
+	for _, exit := range []string{"130", "0"} {
+		t.Run("git exits "+exit, func(t *testing.T) { testPRPullInterrupt(t, exit) })
+	}
+}
+
+func testPRPullInterrupt(t *testing.T, exit string) {
+	dir, _ := newPRRepo(t)
+	require.NoError(t, checkoutPR1(dir, &stubSelector{}))
+	temp_repo.RunGit(t, dir, "reset", "-q", "--hard", "HEAD~1")
+	head := gitLine(t, dir, "rev-parse", "HEAD")
+	fetched := gitLine(t, dir, "ls-remote", "origin", "refs/pull/1/head")[:40]
+	temp_repo.WriteFile(t, dir, "README.md", "edited\n")
+
+	shimGitSubcommand(t, fetched, `case "$*" in *" reset "*) "$git" "$@"; kill -INT $PPID; sleep 0.2; exit `+exit+` ;; esac`)
+	cmd := &PullCommand{cmdIO: cmdIO{Out: &strings.Builder{}, Err: &strings.Builder{},
+		UI: &stubSelector{selectAnswers: []string{dirtyStashOption("pull")}}, Repo: git.Repo{Dir: dir}}}
+	assert.ErrorIs(t, cmd.Execute(nil), ui.ErrCancelled)
+	assert.Equal(t, gitLine(t, dir, "rev-parse", "HEAD"), head)
+	assert.Equal(t, gitLine(t, dir, "status", "--porcelain"), "M README.md")
+	assert.Equal(t, gitLine(t, dir, "stash", "list"), "")
+}
