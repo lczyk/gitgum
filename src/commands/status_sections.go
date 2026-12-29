@@ -178,12 +178,14 @@ func (s *StatusCommand) renderWorktrees(out io.Writer, header func()) error {
 	}
 	var (
 		toplevel string
+		gitDir   string
 		locals   []git.LocalBranch
 		subjects map[string]string
 	)
 	_ = runConcurrent(
 		func() error {
-			toplevel, _, _ = s.repo().Run("rev-parse", "--show-toplevel")
+			dirs, _, _ := s.repo().Run("rev-parse", "--show-toplevel", "--absolute-git-dir")
+			toplevel, gitDir, _ = strings.Cut(dirs, "\n")
 			return nil
 		},
 		func() error {
@@ -202,6 +204,10 @@ func (s *StatusCommand) renderWorktrees(out io.Writer, header func()) error {
 
 	color := colorEnabled()
 	for _, wt := range worktrees {
+		// git lists the main worktree of a submodule by its git dir.
+		if toplevel != "" && wt.Path == gitDir {
+			wt.Path = toplevel
+		}
 		current := toplevel != "" && wt.Path == toplevel
 		for _, row := range formatWorktreeRows(wt, current, tracking[wt.Branch], subjects[wt.Head], color) {
 			fmt.Fprintln(out, row)

@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -291,4 +292,17 @@ func TestHeadHash(t *testing.T) {
 	assert.Equal(t, headHash(locals), "1a2b3c4")
 	assert.Equal(t, headHash(locals[:1]), "")
 	assert.Equal(t, headHash(nil), "")
+}
+
+// REGRESSION: git lists the main worktree of a submodule by its git dir, so the row had
+// that path and no marker.
+func TestStatusCommand_WorktreeOfASubmodule(t *testing.T) {
+	t.Parallel()
+	parent := temp_repo.NewRepo(t)
+	temp_repo.RunGit(t, parent, "-c", "protocol.file.allow=always", "submodule", "add", temp_repo.NewRepo(t), "lib")
+	lib := gitLine(t, filepath.Join(parent, "lib"), "rev-parse", "--show-toplevel")
+	var buf strings.Builder
+	cmd := &StatusCommand{cmdIO: cmdIO{Out: &buf, Repo: git.Repo{Dir: lib}}, All: true}
+	require.NoError(t, cmd.Execute(nil))
+	assert.ContainsString(t, buf.String(), "\n* "+lib+" ")
 }
