@@ -71,11 +71,11 @@ lint:  ## go vet + staticcheck + deadcode + gofmt check (no writes)
 	@# deadcode exits 0 whatever it finds, so its output is the signal.
 	@# -test counts test functions as entry points; without it every helper
 	@# only tests use reads as unreachable.
-	@out=$$(go run $(DEADCODE) -test ./...); \
+	@out=$$(go run $(DEADCODE) -test ./...) || exit 1; \
 	if [ -n "$$out" ]; then \
 		echo "Unreachable code:"; echo "$$out"; exit 1; \
 	fi
-	@out=$$(gofmt -s -l ./cmd ./internal ./src); \
+	@out=$$(gofmt -s -l ./cmd ./internal ./src) || exit 1; \
 	if [ -n "$$out" ]; then \
 		echo "Unformatted files:"; echo "$$out"; exit 1; \
 	fi
