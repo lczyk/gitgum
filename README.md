@@ -230,7 +230,7 @@ git branch --format='%(refname:short)' | ff -p 'branch> ' | xargs git checkout
 
 Flags: `-m`/`--multi`, `-q`/`--query`, `-p`/`--prompt`, `--header`, `-1`/`--select-1`, `--reverse`, `--fast`, `--print-query`, `--ansi`, `--no-negate`, `--height=N`, `--mouse`, `--completion`, `-v`/`--version`. Exit codes match `fzf` where reasonable: 0 success, 1 no match, 130 cancelled, 2 IO/flag error.
 
-`--height=N` renders the picker inline at the bottom N rows of the terminal (preserves prior output above) instead of taking over the full screen. `0` (default) is fullscreen; positive N is exact rows; negative N is `terminal_rows + N`.
+`--height=N` renders the picker inline at the bottom of the terminal (preserves prior output above) instead of taking over the full screen. `0` (default) is fullscreen; positive N is N rows of items, plus the prompt and header; negative N is `terminal_rows + N` in all.
 
 ### Mouse and clipboard
 

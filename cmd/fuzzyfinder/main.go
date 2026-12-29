@@ -246,7 +246,7 @@ func defineFlags(fs *flag.FlagSet, cfg *config) *bool {
 	fs.BoolVar(&cfg.fast, "fast", false, "disable streaming delay (append items as fast as stdin produces them)")
 	fs.BoolVar(&cfg.printQuery, "print-query", false, "print the query as the first output line")
 	fs.BoolVar(&cfg.opt.Reverse, "reverse", false, "render prompt at the top with items growing downward")
-	fs.IntVar(&cfg.opt.Height, "height", 0, "occupy only N rows of the terminal instead of fullscreen; preserves prior terminal output above the picker. 0 = fullscreen, N>0 = exact rows, N<0 = terminal_rows + N")
+	fs.IntVar(&cfg.opt.Height, "height", 0, "take only part of the terminal instead of fullscreen; preserves prior terminal output above the picker. 0 = fullscreen, N>0 = N rows of items plus the prompt and header, N<0 = terminal_rows + N in all")
 	fs.BoolVar(&cfg.opt.Ansi, "ansi", false, "render ANSI SGR colour escapes from input items in the picker (default: strip)")
 	fs.BoolVar(&cfg.opt.Mouse, "mouse", false, "move and pick with the mouse")
 	fs.StringVar(&cfg.completion, "completion", "", "print shell completion script for the given shell (bash, fish, zsh, or nu) and exit")
@@ -295,12 +295,12 @@ Options:
                        typed text survives a run that selected nothing.
       --reverse        Render the prompt at the top with items growing
                        downward. Default is bottom-up (prompt at the bottom).
-      --height=N       Occupy only N rows of the terminal instead of going
+      --height=N       Take only part of the terminal instead of going
                        fullscreen. Prior terminal output remains visible
                        above the picker.
                          0     fullscreen (default)
-                         N>0   exactly N rows
-                         N<0   terminal_rows + N
+                         N>0   N rows of items, plus the prompt and header
+                         N<0   terminal_rows + N in all
       --ansi           Render ANSI colour escapes from the input items, and keep
                        them in the output. By default they are stripped.
       --mouse          Move and pick with the mouse. The wheel moves the cursor,
