@@ -30,14 +30,20 @@ func (p *PushCommand) Execute(args []string) error {
 		return fmt.Errorf("HEAD is detached: check out a branch to push")
 	}
 
-	// A named remote overrides the upstream -- unless it names the upstream
-	// itself, which is just a plain `gg push`.
+	var target string
+	if remoteBranch != "" {
+		if target, err = p.repo().GetBranchPushTarget(currentBranch); err != nil {
+			return fmt.Errorf("getting push target: %w", err)
+		}
+	}
+
+	// A named remote overrides the upstream and the push target, unless it is both.
 	if len(args) > 0 {
 		remote, err := p.selectRemote(currentBranch, args[0])
 		if err != nil {
 			return err
 		}
-		if remote+"/"+currentBranch != remoteBranch {
+		if named := remote + "/" + currentBranch; named != remoteBranch || named != target {
 			return p.pushToRemote(remote, currentBranch, nil)
 		}
 	}
@@ -45,16 +51,20 @@ func (p *PushCommand) Execute(args []string) error {
 	// When git names no destination for a plain push (an upstream of another
 	// name under push.default=simple -- usually a PR base -- push.default=nothing,
 	// a local upstream), ask where to push as if there were no upstream.
-	if remoteBranch != "" {
-		target, err := p.repo().GetBranchPushTarget(currentBranch)
-		if err != nil {
-			return fmt.Errorf("getting push target: %w", err)
-		}
-		if target == "" {
-			fmt.Fprintf(p.out(), "'%s' tracks '%s', but git has no push destination for it.\n",
-				currentBranch, remoteBranch)
-			remoteBranch = ""
-		}
+	push := p.repo().Push
+	elsewhere := false // git pushes somewhere other than the upstream
+	switch {
+	case remoteBranch == target:
+	case target == "":
+		fmt.Fprintf(p.out(), "'%s' tracks '%s', but git has no push destination for it.\n",
+			currentBranch, remoteBranch)
+		remoteBranch = ""
+	default:
+		fmt.Fprintf(p.out(), "'%s' tracks '%s', but git pushes it to '%s'.\n",
+			currentBranch, remoteBranch, target)
+		remoteBranch, elsewhere = target, true
+		remote, branch, _ := strings.Cut(target, "/")
+		push = func() error { return p.pushTo(currentBranch, remote, branch) }
 	}
 
 	if remoteBranch != "" {
@@ -70,6 +80,9 @@ func (p *PushCommand) Execute(args []string) error {
 			tip, exists, err := p.probeBranch(remote, branch)
 			if err != nil {
 				return p.offerOtherRemotes(currentBranch, []string{remote}, err)
+			}
+			if !exists && elsewhere {
+				return p.createPushTarget(currentBranch, remote, branch)
 			}
 			if !exists {
 				return p.offerRecreate(currentBranch, remote, branch)
@@ -97,13 +110,18 @@ func (p *PushCommand) Execute(args []string) error {
 			return fmt.Errorf("checking divergence: %w", err)
 		}
 		if remoteAhead {
-			return p.reconcileDiverged(currentBranch, remoteBranch, remoteCommit)
+			return p.reconcileDiverged(currentBranch, remoteBranch, remoteCommit, push)
 		}
 
 		// Local is strictly ahead: a plain push fast-forwards the remote.
-		fmt.Fprintf(p.out(), "Current branch already has a remote tracking branch: %s\n", remoteBranch)
+		question, what := "Do you want to push to the remote tracking branch?", "remote tracking branch"
+		if elsewhere {
+			question, what = fmt.Sprintf("Do you want to push to '%s'?", remoteBranch), "remote branch"
+		} else {
+			fmt.Fprintf(p.out(), "Current branch already has a remote tracking branch: %s\n", remoteBranch)
+		}
 		p.showPushDelta(remoteCommit, localCommit)
-		confirmed, err := p.sel().Confirm("Do you want to push to the remote tracking branch?", true)
+		confirmed, err := p.sel().Confirm(question, true)
 		if err != nil {
 			return fmt.Errorf("confirming push to upstream: %w", err)
 		}
@@ -111,10 +129,10 @@ func (p *PushCommand) Execute(args []string) error {
 			upstreamRemote, _, _ := strings.Cut(remoteBranch, "/")
 			return p.offerOtherRemotes(currentBranch, []string{upstreamRemote}, nil)
 		}
-		if err := p.repo().Push(); err != nil {
+		if err := push(); err != nil {
 			return fmt.Errorf("failed to push: %w", err)
 		}
-		fmt.Fprintf(p.out(), "Pushed to remote tracking branch '%s'.\n", remoteBranch)
+		fmt.Fprintf(p.out(), "Pushed to %s '%s'.\n", what, remoteBranch)
 		return nil
 	}
 
@@ -287,6 +305,31 @@ func (p *PushCommand) probeBranch(remote, branch string) (tip string, exists boo
 	return tip, true, nil
 }
 
+// pushTo pushes only currentBranch to branch on remote, and leaves its upstream as it is.
+// With push.default=matching, a plain git push would push other branches too.
+func (p *PushCommand) pushTo(currentBranch, remote, branch string) error {
+	return p.repo().RunWriteStream("push", remote, git.BranchRev(currentBranch)+":"+git.BranchRev(branch))
+}
+
+// createPushTarget offers to create a missing push target that isn't the upstream. If
+// declined, it offers the other remotes.
+func (p *PushCommand) createPushTarget(currentBranch, remote, branch string) error {
+	target := remote + "/" + branch
+	confirmed, err := p.sel().Confirm(
+		fmt.Sprintf("No remote branch '%s' found. Do you want to create it?", target), false)
+	if err != nil {
+		return fmt.Errorf("confirming create remote branch: %w", err)
+	}
+	if !confirmed {
+		return p.offerOtherRemotes(currentBranch, []string{remote}, nil)
+	}
+	if err := p.pushTo(currentBranch, remote, branch); err != nil {
+		return fmt.Errorf("failed to push: %w", err)
+	}
+	fmt.Fprintf(p.out(), "Created remote branch '%s'.\n", target)
+	return nil
+}
+
 // offerRecreate runs when the upstream branch is gone from its remote: it
 // offers to push the branch back there or, declined, the other remotes.
 func (p *PushCommand) offerRecreate(currentBranch, remote, branch string) error {
@@ -324,7 +367,7 @@ func (p *PushCommand) offerRecreate(currentBranch, remote, branch string) error 
 // Declining, or a rebase that won't apply, offers the other remotes instead;
 // with none left, the latter is an error. It owns the whole remote-ahead case:
 // the caller returns whatever this returns.
-func (p *PushCommand) reconcileDiverged(currentBranch, upstream, remoteTip string) error {
+func (p *PushCommand) reconcileDiverged(currentBranch, upstream, remoteTip string, push func() error) error {
 	upstreamRemote, _, _ := strings.Cut(upstream, "/")
 	localAhead, err := p.repo().IsBranchAheadOfRemote(git.BranchRev(currentBranch), remoteTip)
 	if err != nil {
@@ -415,7 +458,7 @@ func (p *PushCommand) reconcileDiverged(currentBranch, upstream, remoteTip strin
 	if intr.seen() {
 		return p.undoInterrupted(currentBranch, before, "rebase")
 	}
-	if err := p.repo().Push(); err != nil {
+	if err := push(); err != nil {
 		return intr.or(p.undoRebase(currentBranch, upstream, before, remoteTip, err))
 	}
 	fmt.Fprintf(p.out(), "Rebased '%s' onto '%s' and pushed.\n", localRef(currentBranch), upstream)

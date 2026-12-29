@@ -1365,3 +1365,79 @@ func TestBranchWithATagsName(t *testing.T) {
 	require.NoError(t, err)
 	assert.That(t, !onRemote, "deleted on the remote")
 }
+
+// REGRESSION: gg compared with origin/main and said it had pushed there, while git
+// pushed to origin/feat.
+func TestPushCommand_PushTargetIsNotTheUpstream(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"current", "matching"} {
+		for _, exists := range []bool{false, true} {
+			dir, remote := temp_repo.NewRepoWithRemote(t)
+			mainTip := gitLine(t, remote, "rev-parse", "main")
+			temp_repo.CreateCommit(t, dir, "main.txt", "main\n", "feat: not to be pushed")
+			temp_repo.RunGit(t, dir, "checkout", "-q", "-b", "feat", "--track", "origin/main")
+			temp_repo.RunGit(t, dir, "config", "push.default", mode)
+			if exists {
+				temp_repo.RunGit(t, dir, "push", "-q", "origin", "feat")
+			}
+			temp_repo.CreateCommit(t, dir, "a.txt", "a\n", "feat: a")
+
+			var out strings.Builder
+			stub := &stubSelector{confirmAnswers: []bool{true}}
+			cmd := &PushCommand{cmdIO: cmdIO{Out: &out, Err: &strings.Builder{}, UI: stub, Repo: git.Repo{Dir: dir}}}
+			require.NoError(t, cmd.Execute(nil))
+			assert.ContainsString(t, stub.confirmCalls[0].Prompt, "'origin/feat'")
+			assert.That(t, !strings.Contains(out.String(), "ushed to remote tracking branch 'origin/main'"), "%s", out.String())
+			assert.Equal(t, gitLine(t, remote, "for-each-ref", "--format=%(objectname)", "refs/heads/feat"), gitLine(t, dir, "rev-parse", "feat"), mode)
+			assert.Equal(t, gitLine(t, remote, "rev-parse", "main"), mainTip, mode)
+			assert.Equal(t, upstreamOf(t, dir, "feat"), "origin/main")
+		}
+	}
+}
+
+func TestPushCommand_RebaseThenPushOnlyTheTarget(t *testing.T) {
+	t.Parallel()
+	dir, remote := temp_repo.NewRepoWithRemote(t)
+	mainTip := gitLine(t, remote, "rev-parse", "main")
+	temp_repo.RunGit(t, dir, "checkout", "-q", "-b", "feat", "--track", "origin/main")
+	temp_repo.CreateCommit(t, dir, "theirs.txt", "theirs\n", "feat: theirs")
+	temp_repo.RunGit(t, dir, "push", "-q", "origin", "feat")
+	temp_repo.RunGit(t, dir, "reset", "-q", "--keep", "HEAD~1")
+	temp_repo.CreateCommit(t, dir, "ours.txt", "ours\n", "feat: ours")
+	temp_repo.RunGit(t, dir, "checkout", "-q", "main")
+	temp_repo.CreateCommit(t, dir, "main.txt", "main\n", "feat: not to be pushed")
+	temp_repo.RunGit(t, dir, "checkout", "-q", "feat")
+	temp_repo.RunGit(t, dir, "config", "push.default", "matching")
+
+	cmd := &PushCommand{cmdIO: cmdIO{Out: &strings.Builder{}, Err: &strings.Builder{}, UI: &stubSelector{confirmAnswers: []bool{true}}, Repo: git.Repo{Dir: dir}}}
+	require.NoError(t, cmd.Execute(nil))
+	assert.Equal(t, gitLine(t, remote, "rev-parse", "feat"), gitLine(t, dir, "rev-parse", "feat"))
+	assert.Equal(t, gitLine(t, remote, "rev-parse", "main"), mainTip)
+}
+
+func TestPushCommand_NamedRemoteBeatsThePushTarget(t *testing.T) {
+	t.Parallel()
+	dir, remote := temp_repo.NewRepoWithRemote(t)
+	fork := addBareRemote(t, dir, "fork")
+	temp_repo.RunGit(t, dir, "config", "remote.pushDefault", "fork")
+	temp_repo.CreateCommit(t, dir, "a.txt", "a\n", "feat: a")
+
+	stub := &stubSelector{confirmAnswers: []bool{true}}
+	cmd := &PushCommand{cmdIO: cmdIO{Out: &strings.Builder{}, Err: &strings.Builder{}, UI: stub, Repo: git.Repo{Dir: dir}}}
+	require.NoError(t, cmd.Execute([]string{"origin"}))
+	assert.ContainsString(t, stub.confirmCalls[0].Prompt, "'origin/main'")
+	assert.Equal(t, gitLine(t, remote, "rev-parse", "main"), gitLine(t, dir, "rev-parse", "main"))
+	assert.Equal(t, gitLine(t, fork, "branch", "--list"), "")
+}
+
+func TestPushCommand_DeclineCreatingThePushTarget(t *testing.T) {
+	t.Parallel()
+	dir, remote := temp_repo.NewRepoWithRemote(t)
+	temp_repo.RunGit(t, dir, "checkout", "-q", "-b", "feat", "--track", "origin/main")
+	temp_repo.RunGit(t, dir, "config", "push.default", "current")
+	var out strings.Builder
+	cmd := &PushCommand{cmdIO: cmdIO{Out: &out, Err: &strings.Builder{}, UI: &stubSelector{confirmAnswers: []bool{false}}, Repo: git.Repo{Dir: dir}}}
+	require.NoError(t, cmd.Execute(nil))
+	assert.ContainsString(t, out.String(), "Nothing pushed.")
+	assert.Equal(t, gitLine(t, remote, "branch", "--list", "feat"), "")
+}
